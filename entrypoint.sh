@@ -80,6 +80,20 @@ get_env_val() {
   printf '%s' "$_def"
 }
 
+# Sorted, lowercase, space-separated DNS names in a certificate's SAN extension (order independent).
+cert_san_set() {
+  openssl x509 -noout -ext subjectAltName -in "$1" 2>/dev/null \
+    | tr -d ' \n' | grep -o 'DNS:[^,]*' | sed 's/^DNS://' \
+    | tr 'A-Z' 'a-z' | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+
+# Same normalisation for the names the configuration asks for (ALL_DOMAINS: every domain + its wildcard).
+want_san_set() {
+  set -f
+  printf '%s\n' $ALL_DOMAINS | tr 'A-Z' 'a-z' | sort -u | tr '\n' ' ' | sed 's/ $//'
+  set +f
+}
+
 # 4. Optional: One-time database & persistent data restore (only if DB is missing or empty)
 if [ ! -s "$DB_PATH" ]; then
   DB_INIT_URL=$(get_env_val "DB_INIT_URL" "")
@@ -176,7 +190,10 @@ if [ ! -s "$DB_PATH" ]; then
     # If extracted from archive (Case 2, 3 or 4), locate and install components
     if [ -d "$EXTRACT_DIR" ] && [ "$IS_RESTORED" -eq 0 ]; then
       # 1. Restore SQLite database (Core Data: profiles, rules, logs, users, analytics)
-      FOUND_DB=$(find "$EXTRACT_DIR" -type f -name "*.sqlite" ! -name "*-wal" ! -name "*-shm" | head -n 1)
+      # Prefer the snapshot at the archive root: backups may now also carry other data files.
+      FOUND_DB=""
+      [ -f "$EXTRACT_DIR/dns_worker.sqlite" ] && FOUND_DB="$EXTRACT_DIR/dns_worker.sqlite"
+      [ -z "$FOUND_DB" ] && FOUND_DB=$(find "$EXTRACT_DIR" -type f -name "*.sqlite" ! -name "*-wal" ! -name "*-shm" | head -n 1)
       if [ -n "$FOUND_DB" ] && [ -s "$FOUND_DB" ]; then
         DB_CHECK=$(sqlite3 "$FOUND_DB" "PRAGMA integrity_check;" 2>/dev/null || echo "failed")
         if [ "$DB_CHECK" = "ok" ]; then
@@ -196,6 +213,29 @@ if [ ! -s "$DB_PATH" ]; then
         chmod 600 "$DATA_DIR/.jwt_secret"
         echo "[DB-Restore] Successfully restored .jwt_secret."
       fi
+
+      # 3. Restore every other file the archive carries (config/, ssl/, acme/, and any file added to /data later).
+      # This whole block only runs when the database is missing or empty (see the condition of step 4). Files that
+      # already exist in /data are never overwritten (tar --skip-old-files); modes are kept (acme/ 700, privkey.pem 600).
+      # The restored config/.env may be older than this image: step 4b adds the settings that are new in it.
+      # Old backups (database + .jwt_secret only) leave nothing to restore here.
+      if [ "$IS_RESTORED" -eq 1 ]; then
+        rm -f "$EXTRACT_DIR/.jwt_secret" "$EXTRACT_DIR/dns_worker.sqlite" "$EXTRACT_DIR/dns_worker.sqlite-wal" "$EXTRACT_DIR/dns_worker.sqlite-shm"
+        EXTRA_ITEMS=$(ls -A "$EXTRACT_DIR" 2>/dev/null | tr '\n' ' ')
+        if [ -n "$EXTRA_ITEMS" ]; then
+          set +e
+          tar -C "$EXTRACT_DIR" -cf - . | tar -C "$DATA_DIR" -xpf - --skip-old-files
+          EXTRA_STATUS=$?
+          set -e
+          if [ $EXTRA_STATUS -eq 0 ]; then
+            chmod 700 "$ACME_DIR" 2>/dev/null || true
+            [ -f "$KEY_PATH" ] && chmod 600 "$KEY_PATH" 2>/dev/null || true
+            echo "[DB-Restore] Restored data files: $EXTRA_ITEMS"
+          else
+            echo "[DB-Restore] Warning: could not restore some data files ($EXTRA_ITEMS); continuing."
+          fi
+        fi
+      fi
     fi
 
     rm -rf "$EXTRACT_DIR" "$TMP_DOWNLOAD"
@@ -209,6 +249,14 @@ else
   echo "[DB-Restore] Existing database detected at $DB_PATH. Skipping restore."
 fi
 
+# 4b. Bring config/.env up to date with this image: settings added since the file was created (or since the
+# backup it was restored from was taken) are inserted with their comments at the matching place of the template.
+# Your own values, comments and removals are never touched; a copy of the previous file is kept as config/.env.bak.
+# Never fatal: on any problem it only logs a warning. See env-sync.mjs.
+if [ -f /app/env-sync.mjs ]; then
+  bun /app/env-sync.mjs --template /app/.env.serverfull --config "$CONFIG_DIR/.env" || true
+fi
+
 # 5. Resolve SSL configuration values
 CF_TOKEN=$(get_env_val "CLOUDFLARE_API_TOKEN" "$(get_env_val "CF_Token" "")")
 CERTBOT_DOMAINS=$(get_env_val "CERTBOT_DOMAINS" "$(get_env_val "SSL_DOMAINS" "")")
@@ -218,7 +266,10 @@ ACME_STAGING=$(get_env_val "ACME_STAGING" "")
 ACME_EMAIL=$(get_env_val "ACME_EMAIL" "$(get_env_val "CERTBOT_EMAIL" "")")
 CF_ACCOUNT_ID=$(get_env_val "CF_Account_ID" "")
 
-DOMAIN_INPUT="${CERTBOT_DOMAINS:-$RAW_DOMAIN}"
+# SERVERFULL_DOT_DOMAIN is the primary DoT domain and CERTBOT_DOMAINS lists additional ones: the certificate covers
+# the union of both. CERTBOT_DOMAINS stays first so the primary domain (acme.sh's certificate identity) does not
+# change for existing installs; duplicates and invalid entries are dropped by the loop below.
+DOMAIN_INPUT="$CERTBOT_DOMAINS,$RAW_DOMAIN"
 
 PRIMARY_DOMAIN=""
 ACME_DOM_ARGS=""
@@ -259,19 +310,28 @@ if [ -n "$CF_TOKEN" ] && [ -n "$PRIMARY_DOMAIN" ]; then
     export CF_Token="$CF_TOKEN"
     [ -n "$CF_ACCOUNT_ID" ] && export CF_Account_ID="$CF_ACCOUNT_ID"
 
-    # Check if a valid certificate covering the primary domain already exists (expires in > 7 days)
+    # Reuse the existing certificate only when its names equal EXACTLY the configured set (every domain + its
+    # wildcard), its private key is present and it expires in > 7 days. Missing names -> issue; surplus names ->
+    # issue too (a certificate cannot be trimmed). An identical set is never re-issued, so moving to a new VPS
+    # with a restored /data does not use up Let's Encrypt's duplicate-certificate quota.
     CERT_VALID=0
-    if [ -s "$CERT_PATH" ] && openssl x509 -checkend 604800 -noout -in "$CERT_PATH" >/dev/null 2>&1; then
-      _sans=$(openssl x509 -noout -ext subjectAltName -in "$CERT_PATH" 2>/dev/null | tr -d ' ' || true)
-      case "$_sans" in
-        *"DNS:${PRIMARY_DOMAIN}"* | *"DNS:*.${PRIMARY_DOMAIN}"*)
-          CERT_VALID=1
-          ;;
-      esac
+    FORCE_ISSUE=0
+    WANT_SANS=$(want_san_set)
+    if [ -s "$CERT_PATH" ]; then
+      HAVE_SANS=$(cert_san_set "$CERT_PATH")
+      if [ -n "$HAVE_SANS" ] && [ "$HAVE_SANS" != "$WANT_SANS" ]; then
+        echo "[SSL] Certificate names differ from configuration."
+        echo "[SSL]   certificate: $HAVE_SANS"
+        echo "[SSL]   configured:  $WANT_SANS"
+        FORCE_ISSUE=1
+      elif [ "$HAVE_SANS" = "$WANT_SANS" ] && [ -s "$KEY_PATH" ] \
+           && openssl x509 -checkend 604800 -noout -in "$CERT_PATH" >/dev/null 2>&1; then
+        CERT_VALID=1
+      fi
     fi
 
     if [ "$CERT_VALID" -eq 1 ]; then
-      echo "[SSL] Valid certificate found at $CERT_PATH covering $PRIMARY_DOMAIN."
+      echo "[SSL] Valid certificate found at $CERT_PATH covering exactly: $WANT_SANS"
     else
       echo "[SSL] Requesting Let's Encrypt certificate for:$ALL_DOMAINS via Cloudflare DNS..."
       
@@ -279,6 +339,8 @@ if [ -n "$CF_TOKEN" ] && [ -n "$PRIMARY_DOMAIN" ]; then
       ISSUE_ARGS="--home /opt/acme.sh --config-home $ACME_DIR --issue --dns dns_cf $ACME_DOM_ARGS --server letsencrypt"
       [ "$ACME_STAGING" = "true" ] || [ "$ACME_STAGING" = "1" ] && ISSUE_ARGS="$ISSUE_ARGS --staging"
       [ -n "$ACME_EMAIL" ] && ISSUE_ARGS="$ISSUE_ARGS -m $ACME_EMAIL"
+      # Names changed: the issuance is required, do not let acme.sh skip it as "not due for renewal".
+      [ "$FORCE_ISSUE" -eq 1 ] && ISSUE_ARGS="$ISSUE_ARGS --force"
 
       # Do not allow container to crash if initial issuance fails (e.g. rate limit, temporary network)
       set +e

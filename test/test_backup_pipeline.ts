@@ -271,6 +271,73 @@ async function runTests() {
       assert.strictEqual(String(count.stdout).trim(), "3");
       console.log("✔ job: snapshot -> archive -> verify -> upload -> latest; restore reads back the data; concurrent run is rejected");
 
+      // Exclusion design: everything under the data dir is backed up (ssl/, acme/, files added in the future,
+      // with their modes) except config/.env.bak, backups/, status/lock/temp files and the live database files.
+      {
+        mock.objects.clear();
+        const d2 = path.join(tmp, "data_full");
+        const w = (rel: string, body: string, mode?: number) => {
+          const f = path.join(d2, rel);
+          fs.mkdirSync(path.dirname(f), { recursive: true });
+          fs.writeFileSync(f, body);
+          if (mode !== undefined) fs.chmodSync(f, mode);
+        };
+        fs.mkdirSync(d2);
+        const db2 = path.join(d2, "dns_worker.sqlite");
+        const mk2 = spawnSync("sqlite3", [db2, "PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1),(2);"]);
+        assert.strictEqual(mk2.status, 0, String(mk2.stderr));
+        w(".jwt_secret", "jwt", 0o600);
+        w("ssl/fullchain.pem", "cert", 0o644);
+        w("ssl/privkey.pem", "key", 0o600);
+        w("acme/account.conf", "acct", 0o600);
+        w("acme/ca/x/ca.conf", "ca", 0o644);
+        fs.chmodSync(path.join(d2, "acme"), 0o700);
+        w("newfeature/data.bin", "future file");
+        w("config/.env", "A=1\n", 0o644);
+        // must NOT be in the archive
+        w("config/.env.bak", "old");
+        w("config/.env.tmp.7", "partial");
+        w("backups/obexdns_backup_20200101_000000.tar.zst", "old backup");
+        w(".backup_status.json.1.tmp", "x");
+        w("ssl/.renew.lock", "");
+        w("dns_worker.sqlite.download.9", "partial");
+        w(".restore_tmp.9/dns_worker.sqlite", "partial");
+        w("newfeature/x.tmp.42", "partial");
+        const jobTmp2 = path.join(tmp, "jobtmp2");
+        fs.mkdirSync(jobTmp2);
+
+        const r = await runBackup({ dataDir: d2, dbFile: db2, tmpDir: jobTmp2, cfg, trigger: "manual", log: () => {} });
+        assert.ok(r.ok, String(r.error));
+        const ext2 = r.file.endsWith(".tar.zst") ? "tar.zst" : "tar.gz";
+        const arc2 = path.join(tmp, `full.${ext2}`);
+        assert.ok(await s3.downloadFile(cfg, `latest.${ext2}`, arc2, quiet));
+        const ex2 = path.join(tmp, "extract_full");
+        fs.mkdirSync(ex2);
+        const un2 = ext2 === "tar.zst"
+          ? spawnSync("sh", ["-c", `zstd -dc "${arc2}" | tar -x -C "${ex2}"`])
+          : spawnSync("tar", ["-xzf", arc2, "-C", ex2]);
+        assert.strictEqual(un2.status, 0, String(un2.stderr));
+
+        const listing = (dir: string, rel = ""): string[] =>
+          fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) =>
+            e.isDirectory() ? listing(dir, path.join(rel, e.name)) : [path.join(rel, e.name)]);
+        assert.deepStrictEqual(listing(ex2).sort(), [
+          ".jwt_secret", "acme/account.conf", "acme/ca/x/ca.conf", "config/.env",
+          "dns_worker.sqlite", "newfeature/data.bin", "ssl/fullchain.pem", "ssl/privkey.pem"
+        ], "archive holds exactly the wanted files");
+        const mode = (rel: string) => (fs.statSync(path.join(ex2, rel)).mode & 0o777).toString(8);
+        assert.strictEqual(mode("acme"), "700");
+        assert.strictEqual(mode("acme/account.conf"), "600");
+        assert.strictEqual(mode("ssl/privkey.pem"), "600");
+        assert.strictEqual(mode(".jwt_secret"), "600");
+        assert.strictEqual(fs.readFileSync(path.join(ex2, "newfeature/data.bin"), "utf-8"), "future file");
+        assert.strictEqual(fs.readFileSync(path.join(ex2, "config/.env"), "utf-8"), "A=1\n", "config/.env is backed up");
+        const c2 = spawnSync("sqlite3", [path.join(ex2, "dns_worker.sqlite"), "SELECT count(*) FROM t;"]);
+        assert.strictEqual(String(c2.stdout).trim(), "2");
+        assert.deepStrictEqual(fs.readdirSync(jobTmp2), [], "work dir is cleaned up");
+        console.log("✔ job: whole data dir is backed up (ssl/, acme/, future files, modes kept) incl. config/.env, minus backups/, .env.bak, status, lock and temp files");
+      }
+
       // Leftovers of a run killed with SIGKILL are removed by the next run; look-alikes are not touched
       {
         const orphanA = path.join(jobTmp, "obexdns_backup_AbC123");

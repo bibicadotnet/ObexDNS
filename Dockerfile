@@ -72,12 +72,13 @@ COPY --from=builder /app/migrations ./migrations
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/.env.serverfull ./.env.serverfull
 
-# Copy entrypoint, automated renewal, and backup scripts (backup.mjs = job, s3-client.mjs = S3/R2 client)
+# Copy entrypoint, automated renewal, and backup scripts (backup.mjs = job, s3-client.mjs = S3/R2 client, env-sync.mjs = adds new settings to config/.env)
 COPY entrypoint.sh /app/entrypoint.sh
 COPY ssl-renew.sh /app/ssl-renew.sh
 COPY backup.mjs /app/backup.mjs
 COPY s3-client.mjs /app/s3-client.mjs
-RUN chmod +x /app/entrypoint.sh /app/ssl-renew.sh /app/backup.mjs /app/s3-client.mjs
+COPY env-sync.mjs /app/env-sync.mjs
+RUN chmod +x /app/entrypoint.sh /app/ssl-renew.sh /app/backup.mjs /app/s3-client.mjs /app/env-sync.mjs
 
 # Expose Serverfull network transports:
 # - 53/udp:   Classic UDP DNS

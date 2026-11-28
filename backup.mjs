@@ -3,8 +3,16 @@
  * @file backup.mjs
  * @description ObexDNS backup job (replaces backup.sh).
  *
- * Pipeline: lock -> consistent snapshot (VACUUM INTO) -> integrity_check -> tar | zstd (paced)
+ * Pipeline: lock -> stage data files -> consistent snapshot (VACUUM INTO) -> integrity_check -> tar | zstd (paced)
  *           -> verify archive -> optional local copy -> upload to S3/R2 + refresh latest alias + prune.
+ *
+ * What is backed up (exclusion design): EVERYTHING under the data dir (/data) except the entries listed in
+ * EXCLUDE_TOP / EXCLUDE_ANYWHERE below, so files added to /data in the future are included automatically.
+ * Today that is: the database (as a consistent snapshot), .jwt_secret, ssl/ (certificate + key), acme/
+ * (acme.sh account + certificate state) and config/ (the user's config/.env and its env-sync state file), so a
+ * new host starts with the user's own settings; entrypoint.sh then adds the settings that are new in the image
+ * (env-sync.mjs). The archive therefore holds private keys and the secrets written in config/.env (Cloudflare
+ * token, S3 keys): keep the bucket private.
  *
  * Why it is built this way:
  * - Correctness first: the snapshot is produced by SQLite in ONE read transaction (VACUUM INTO), so it is
@@ -196,6 +204,90 @@ function hasBinary(cmd) {
 
 const sqlQuote = (p) => `'${p.replace(/'/g, "''")}'`;
 
+// ─── What goes into a backup ─────────────────────────────────────────────────
+
+/** Top-level entries of the data dir that are never backed up (paths relative to the data dir). */
+export const EXCLUDE_TOP = [
+  'config/.env.bak', //     env-sync's copy of the previous config/.env: only useful on this host
+  'backups', //             local backup copies (BACKUP_KEEP_LOCAL): never back up backups
+  '.backup_status.json' //  job status for the admin UI: describes THIS host's last run
+];
+
+/** Name patterns excluded at any depth: lock files and temporary / partial files. */
+export const EXCLUDE_ANYWHERE = ['*.lock', '*.tmp', '*.tmp.*', '.restore_tmp.*', '*.download.*', 'obexdns_backup_*.tar.*'];
+
+/** Relative path of `target` inside `base`, or null when it is not inside it. */
+function relInside(base, target) {
+  const rel = path.relative(path.resolve(base), path.resolve(target));
+  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : null;
+}
+
+/** Total size in bytes of a file or directory tree (symlinks are not followed). */
+function treeBytes(p) {
+  try {
+    const st = fs.lstatSync(p);
+    if (!st.isDirectory()) return st.size;
+    return fs.readdirSync(p).reduce((sum, f) => sum + treeBytes(path.join(p, f)), 0);
+  } catch {
+    return 0;
+  }
+}
+
+const fmtBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
+
+/**
+ * Copies the data dir into pkgDir with `tar | tar` (keeps modes and symlinks; acme/ stays 700 and privkey.pem
+ * 600), minus the exclusions. The live database (+ -wal/-shm/-journal) is excluded here because the snapshot
+ * replaces it, and so is the local backup destination when it lives inside the data dir.
+ */
+async function stageDataDir(dataDir, pkgDir, { dbFile, localDest }, log) {
+  const top = [...EXCLUDE_TOP];
+  const dbRel = relInside(dataDir, dbFile);
+  if (dbRel) top.push(dbRel, `${dbRel}-wal`, `${dbRel}-shm`, `${dbRel}-journal`);
+  const destRel = localDest ? relInside(dataDir, localDest) : null;
+  if (destRel) top.push(destRel);
+
+  const args = [
+    '-C', dataDir, '-cf', '-',
+    '--anchored', ...top.map((e) => `--exclude=./${e}`),
+    '--no-anchored', ...EXCLUDE_ANYWHERE.map((e) => `--exclude=${e}`),
+    '.'
+  ];
+  const p = spawn('tar', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const c = spawn('tar', ['-C', pkgDir, '-xpf', '-'], { stdio: ['pipe', 'ignore', 'pipe'] });
+  let pErr = '';
+  let cErr = '';
+  p.stderr.on('data', (d) => (pErr += d));
+  c.stderr.on('data', (d) => (cErr += d));
+  const exits = [p, c].map(
+    (proc) =>
+      new Promise((resolve, reject) => {
+        proc.on('error', reject);
+        proc.on('close', (code) => resolve(code));
+      })
+  );
+  try {
+    await pipeline(p.stdout, c.stdin);
+  } catch (err) {
+    p.kill();
+    c.kill();
+    await Promise.allSettled(exits);
+    throw new Error(`Collecting data files failed: ${(pErr || cErr).trim().slice(0, 300) || err.message}`);
+  }
+  const [pCode, cCode] = await Promise.all(exits);
+  // GNU tar exit 1 = "some files differ / changed while being read": acceptable for a live data dir.
+  if (pCode !== 0 && pCode !== 1) throw new Error(`Collecting data files failed (tar exit ${pCode}): ${pErr.trim().slice(0, 300)}`);
+  if (cCode !== 0) throw new Error(`Staging data files failed (tar exit ${cCode}): ${cErr.trim().slice(0, 300)}`);
+
+  // A stray dns_worker.sqlite (database kept outside the data dir) must not collide with the snapshot target.
+  fs.rmSync(path.join(pkgDir, 'dns_worker.sqlite'), { force: true });
+
+  const entries = fs.readdirSync(pkgDir).sort();
+  const total = entries.reduce((sum, f) => sum + treeBytes(path.join(pkgDir, f)), 0);
+  log(`[Backup] [1/4] Collecting data files -> ${entries.length ? entries.map((f) => `${f} (${fmtBytes(treeBytes(path.join(pkgDir, f)))})`).join(', ') : 'none besides the database'}.`);
+  if (total > 256 * 1048576) log(`[Backup]       WARNING: data files other than the database total ${fmtBytes(total)}; check ${dataDir} for unexpected large files.`);
+}
+
 // ─── Steps ───────────────────────────────────────────────────────────────────
 
 async function snapshotDatabase(dbFile, snapFile, log) {
@@ -386,10 +478,10 @@ export async function runBackup(opts = {}) {
 
     const pkgDir = path.join(workDir, 'pkg');
     fs.mkdirSync(pkgDir);
+    // Everything under the data dir except the live database and the exclusions (.jwt_secret, ssl/, acme/, ...).
+    // Staged BEFORE the snapshot so that the snapshot is the only database copy in pkgDir.
+    await stageDataDir(dataDir, pkgDir, { dbFile, localDest }, log);
     await snapshotDatabase(dbFile, path.join(pkgDir, 'dns_worker.sqlite'), log);
-
-    const secret = path.join(dataDir, '.jwt_secret');
-    if (fs.existsSync(secret)) fs.copyFileSync(secret, path.join(pkgDir, '.jwt_secret'));
 
     const codec = pickCodec(cfg.zstdLevel);
     const stamp = timestamp();

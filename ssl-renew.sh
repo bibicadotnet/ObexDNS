@@ -44,7 +44,9 @@ if [ -z "$DOMAIN" ]; then
   for _f in "$CONFIG_DIR/.env" "$DATA_DIR/.env"; do
     if [ -f "$_f" ]; then
       DOMAIN_INPUT=$(awk -F= -v dq='"' -v sq="'" '
-        $1 ~ /^[[:space:]]*(CERTBOT_DOMAINS|SSL_DOMAINS|SERVERFULL_DOT_DOMAIN)[[:space:]]*$/ {
+        $1 ~ /^[[:space:]]*(CERTBOT_DOMAINS|SSL_DOMAINS|SERVERFULL_DOT_DOMAIN|DOT_DOMAIN)[[:space:]]*$/ {
+          # Take the variable name BEFORE sub(): it rewrites $0 and with it $1.
+          key = $1; gsub(/[[:space:]]/, "", key);
           sub(/^[[:space:]]*[^=]+=[[:space:]]*/, "");
           val=$0;
           gsub(/^[[:space:]]+|[[:space:]]+$/, "", val);
@@ -56,14 +58,15 @@ if [ -z "$DOMAIN" ]; then
               val = substr(val, 2, len - 2);
             }
           }
-          if ($1 ~ /CERTBOT_DOMAINS|SSL_DOMAINS/) { certbot = val; }
+          if (key == "CERTBOT_DOMAINS" || key == "SSL_DOMAINS") { certbot = val; }
           else if (dot == "") { dot = val; }
         }
         END {
-          print (certbot != "" ? certbot : dot);
+          # Union of both variables (CERTBOT_DOMAINS first), same as entrypoint.sh.
+          print certbot "," dot;
         }
       ' "$_f")
-      [ -n "$DOMAIN_INPUT" ] && break
+      [ -n "$(printf '%s' "$DOMAIN_INPUT" | tr -d ', ')" ] && break
     fi
   done
   for _raw_d in $(printf '%s' "${DOMAIN_INPUT:-}" | tr ',' ' '); do
