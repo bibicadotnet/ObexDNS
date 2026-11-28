@@ -4,6 +4,7 @@ import { syncSingleList } from '../src/utils/sync/singleListSync';
 import { MemoryCache, initNodeGlobals } from '../src/serverfull/cache';
 import { resolveDefaultProfile } from '../src/api/doh';
 import { setDefaultProfileMemoryCache } from '../src/pipeline/cache';
+import { DEFAULT_FAIL_OPEN_UPSTREAM } from '../src/constants/presets';
 
 async function runTests() {
   console.log('>>> [TEST] Running SingleListSync Pacing & Sync Window Tests...');
@@ -57,7 +58,7 @@ async function runTests() {
   assert.strictEqual(sqliteQueryCount, 0, 'Unauthenticated lookup must NOT query SQLite or hijack user profiles');
   const fallbackSettings = JSON.parse(fallbackProf.settings);
   assert.strictEqual(fallbackSettings.log_retention_days, 0, 'Fallback profile must have zero log retention');
-  assert.ok(fallbackSettings.upstream[0].includes('cloudflare-gateway'), 'Fallback profile must use FAIL_OPEN_UPSTREAM');
+  assert.strictEqual(fallbackSettings.upstream[0], DEFAULT_FAIL_OPEN_UPSTREAM, 'Fallback profile must use FAIL_OPEN_UPSTREAM');
 
   // Configured default key lookup must resolve via key and populate L1 cache
   setDefaultProfileMemoryCache(null);
