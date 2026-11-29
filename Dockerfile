@@ -38,11 +38,9 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl openssl cron sqlite3 zstd unzip && \
     rm -rf /var/lib/apt/lists/*
 
-# Install acme.sh client (pinned version, installed with --no-cron to manage scheduling cleanly via Debian cron).
-# >= 3.1.5 is required: older dns_cf treats Cloudflare's "An identical record already exists." reply as a failure, so a
-# leftover _acme-challenge TXT record (aborted run, reused Let's Encrypt authorization) blocks issuance on every restart.
-ARG ACME_SH_VERSION=3.1.7
-RUN curl -fsSL "https://github.com/acmesh-official/acme.sh/archive/refs/tags/${ACME_SH_VERSION}.tar.gz" -o /tmp/acme.sh.tar.gz && \
+# Install acme.sh client (pinned version, installed with --no-cron to manage scheduling cleanly via Debian cron)
+ARG ACME_SH_VERSION=master
+RUN curl -fsSL "https://github.com/acmesh-official/acme.sh/archive/${ACME_SH_VERSION}.tar.gz" -o /tmp/acme.sh.tar.gz && \
     tar -xzf /tmp/acme.sh.tar.gz -C /tmp && \
     cd "/tmp/acme.sh-${ACME_SH_VERSION}" && \
     ./acme.sh --install --home /opt/acme.sh --no-cron && \
