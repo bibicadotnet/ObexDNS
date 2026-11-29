@@ -24,6 +24,7 @@ import { systemListsManager } from '../lib/filtering/systemListsManager';
 import { SystemListModel } from '../models/systemList';
 import { syncAllSystemLists, migrateFilterFormatIfLegacy } from '../utils/sync';
 import { initGuard } from './guard';
+import { initGeoIp } from './geoip';
 
 export * from './cli';
 
@@ -156,6 +157,14 @@ async function bootstrap(): Promise<void> {
 
   // Connection guard (country allow-list + rate limit). Must run before any server is created. No-op when both switches are off.
   await initGuard(env);
+
+  // Local GeoIP databases (MaxMind GeoLite2 City + ASN): loads the files on disk, downloads / updates in the background.
+  let geoIp: ReturnType<typeof initGeoIp> | null = null;
+  try {
+    geoIp = initGeoIp(env, config.dbPath);
+  } catch (err) {
+    console.warn('[GeoIP] Disabled:', err instanceof Error ? err.message : err);
+  }
 
   // Cảnh báo cấu hình mâu thuẫn nếu MAX_LIST_DOMAINS * ~30 byte > MAX_LIST_BYTES
   const maxListDomains = Number(process.env.MAX_LIST_DOMAINS) || 2000000;
@@ -300,6 +309,7 @@ async function bootstrap(): Promise<void> {
   const shutdown = async (signal: string) => {
     console.log(`\n[Serverfull] Received ${signal}. Shutting down gracefully...`);
     clearInterval(cronTimer);
+    geoIp?.stop();
 
     await Promise.all([
       udpServer?.stop(),

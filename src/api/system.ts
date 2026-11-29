@@ -2,7 +2,7 @@ import { Env } from '../types';
 import { cacheUtils } from '../utils/cache';
 import { PROBE_NONCE_RE, getActiveProfileId, getVerifyProbe } from '../utils/activeDns';
 import { getPresetEchFrontingDomains } from '../utils/ech/constants';
-import { fetchGeoIP, GeoIP } from '../utils/geoip';
+import { fetchGeoIP, isLocalGeoReady, GeoIP } from '../utils/geoip';
 import { isPublicInternetIP, isIPv4, isIPv6 } from '../utils/validator';
 import { isServerfullEnv } from '../utils/serverfullEnv';
 import { getIconConfig, iconErrorResponse, iconHitResponse, iconMissResponse, lookupWebsiteIcon, normalizeIconDomain } from '../utils/websiteIcon';
@@ -276,10 +276,19 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
             city: geo.city,
             timezone: { id: geo.timezone },
             connection: { org: geo.org || geo.isp, asn: geo.as },
-            flag: { emoji }
+            flag: { emoji },
+            // Tells the dashboard not to ask a third-party service from the browser.
+            ...(targetIp && isLocalGeoReady() ? { local: true } : {})
           }),
           { headers: { 'Content-Type': 'application/json' } }
         );
+      }
+
+      // The local databases have no data for this IP: that is the answer, no third-party lookup.
+      if (targetIp && isLocalGeoReady()) {
+        return new Response(JSON.stringify({ success: false, ip: targetIp, local: true }), {
+          headers: { 'Content-Type': 'application/json' }
+        });
       }
 
       // Secondary fallback: query ipwho.is if ip-api is unreachable

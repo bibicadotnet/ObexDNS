@@ -776,6 +776,58 @@ PRESET_ECH_FRONTING_DOMAINS='["cloudflare-ech.com","crypto.cloudflare.com","one.
 # true: only log "would block <ip> <reason>"; nothing is closed and no penalty is set. Use it to tune limits safely (default: false).
 # true: chỉ ghi log "would block <ip> <lý do>"; không đóng kết nối và không phạt. Dùng để chỉnh ngưỡng an toàn (mặc định: false).
 # GUARD_DRY_RUN=false
+
+# ------------------------------------------------------------------------------
+# 16. Local GeoIP Databases (MaxMind GeoLite2) / Database IP cục bộ (MaxMind GeoLite2)
+# ------------------------------------------------------------------------------
+# GeoIP for Query Logs, Analytics and the Setup Guide is answered from the GeoLite2 City + ASN databases on this server.
+# Create a free account at https://www.maxmind.com, generate a license key, and fill in both values. Until both databases
+# are downloaded (or when nothing is configured) the external services ip-api.com / ipwho.is are used as before.
+# This product includes GeoLite2 Data created by MaxMind, available from https://www.maxmind.com.
+# GeoIP cho Nhật ký truy vấn, Phân tích và Hướng dẫn cài đặt được tra từ database GeoLite2 City + ASN ngay trên server.
+# Tạo tài khoản miễn phí tại https://www.maxmind.com, tạo license key rồi điền cả hai giá trị. Khi chưa tải xong đủ
+# 2 database (hoặc không cấu hình) thì vẫn dùng dịch vụ ngoài ip-api.com / ipwho.is như trước.
+
+# MaxMind Account ID (default: empty).
+# Account ID của MaxMind (mặc định: trống).
+# MAXMIND_ACCOUNT_ID=
+
+# MaxMind License Key (default: empty). Keep it secret.
+# License key của MaxMind (mặc định: trống). Giữ bí mật.
+# MAXMIND_LICENSE_KEY=
+
+# Folder of the .mmdb files (default: "geoip" next to the SQLite database, /data/geoip in Docker). Not included in backups.
+# Files named GeoLite2-City.mmdb and GeoLite2-ASN.mmdb placed here by hand are loaded at startup.
+# Thư mục chứa file .mmdb (mặc định: "geoip" cạnh file database SQLite, trong Docker là /data/geoip). Không nằm trong bản sao lưu.
+# File GeoLite2-City.mmdb và GeoLite2-ASN.mmdb tự chép vào đây được nạp khi khởi động.
+# GEOIP_DATA_DIR=/data/geoip
+
+# Download URLs of the .tar.gz archives. The checksum is read from the same URL followed by ".sha256".
+# URL tải file nén .tar.gz. File kiểm tra được đọc từ đúng URL đó thêm đuôi ".sha256".
+# GEOIP_CITY_URL=https://download.maxmind.com/geoip/databases/GeoLite2-City/download?suffix=tar.gz
+# GEOIP_ASN_URL=https://download.maxmind.com/geoip/databases/GeoLite2-ASN/download?suffix=tar.gz
+
+# How often to look for a new release, in hours (default: 24). Only the small .sha256 file is fetched when nothing changed.
+# Chu kỳ kiểm tra bản mới, tính bằng giờ (mặc định: 24). Không có gì mới thì chỉ tải file .sha256 nhỏ.
+# GEOIP_SYNC_INTERVAL_HOURS=24
+
+# Minutes to wait before retrying after a failed update (default: 30). The current database stays in use.
+# Số phút chờ trước khi thử lại sau khi cập nhật lỗi (mặc định: 30). Database đang dùng được giữ nguyên.
+# GEOIP_SYNC_RETRY_MINUTES=30
+
+# A download is abandoned when no data arrives for this many milliseconds (default: 30000, minimum: 500).
+# Huỷ lượt tải khi không nhận được dữ liệu trong chừng này mili-giây (mặc định: 30000, tối thiểu 500).
+# GEOIP_FETCH_TIMEOUT_MS=30000
+
+# CPU / disk pacing of downloading and unpacking: size in KB of the compressed archive handled between two pauses
+# (default: 256, minimum: 16). A smaller chunk means a lighter load and a slower update.
+# Điều tiết CPU / đĩa khi tải và giải nén: số KB của file nén được xử lý giữa hai lần nghỉ (mặc định: 256, tối thiểu 16).
+# Khúc nhỏ hơn thì nhẹ máy hơn nhưng cập nhật chậm hơn.
+# GEOIP_YIELD_CHUNK_KB=256
+
+# Pause in milliseconds after each of those chunks (default: 10, minimum: 0).
+# Thời gian nghỉ (mili-giây) sau mỗi khúc đó (mặc định: 10, tối thiểu 0).
+# GEOIP_YIELD_SLEEP_MS=10
 `;
 
 /**

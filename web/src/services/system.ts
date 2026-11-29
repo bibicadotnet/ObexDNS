@@ -302,6 +302,8 @@ export async function getDomainGeoLocation(domain: string): Promise<string> {
         const loc = parts.join(", ");
         if (loc) return `${loc}${flag}`;
       }
+      // The server answers from its local GeoIP databases: do not ask a third party from the browser.
+      if (data.local) return "";
     }
   } catch {
     // Fallback to frontend direct query

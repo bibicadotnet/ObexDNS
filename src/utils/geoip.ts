@@ -12,7 +12,29 @@ export interface GeoIP {
   timezone?: string;
 }
 
-// In-memory cache (expires after 14 days).
+/**
+ * A lookup source backed by local databases (Serverfull: serverfull/geoip). Registered at startup; this module
+ * stays free of node imports so the Workers build is unaffected.
+ */
+export interface LocalGeoProvider {
+  /** True once the databases are loaded. */
+  isReady(): boolean;
+  /** Synchronous, never throws; null when the databases have nothing for this IP. */
+  lookup(ip: string): GeoIP | null;
+}
+
+let localProvider: LocalGeoProvider | null = null;
+
+export function setLocalGeoProvider(provider: LocalGeoProvider | null): void {
+  localProvider = provider;
+}
+
+/** True when lookups are answered locally, i.e. no external GeoIP provider must be contacted. */
+export function isLocalGeoReady(): boolean {
+  return localProvider !== null && localProvider.isReady();
+}
+
+// In-memory cache of the external providers (expires after 14 days).
 const memoryCache = new Map<string, { data: GeoIP; expiresAt: number }>();
 const MEMORY_CACHE_TTL = 14 * 24 * 60 * 60 * 1000; // 14 days
 const MEMORY_CACHE_MAX = 100000;
@@ -55,7 +77,8 @@ function setBounded<V>(map: Map<string, V>, key: string, value: V, max: number):
 
 /**
  * Looks up GeoIP data for a public IP. Never throws; returns null if unavailable.
- * Lookup order: memory cache -> Cache API -> ip-api.com -> ipwho.is.
+ * With local databases loaded, only they are asked (no cache, so an updated database applies at once).
+ * Otherwise the lookup order is: memory cache -> Cache API -> ip-api.com -> ipwho.is.
  */
 export async function fetchGeoIP(rawIp: string): Promise<GeoIP | null> {
   if (!isPublicInternetIP(rawIp)) {
@@ -63,6 +86,9 @@ export async function fetchGeoIP(rawIp: string): Promise<GeoIP | null> {
   }
 
   const ip = normalizeIp(rawIp);
+  if (localProvider?.isReady()) {
+    return localProvider.lookup(ip);
+  }
   const cacheKey = `geoip:${ip}`;
 
   const memCached = memoryCache.get(cacheKey);

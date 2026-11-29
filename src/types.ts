@@ -73,6 +73,17 @@ export interface Env {
   GUARD_YIELD_SLICE_MS?: string | number;
   GUARD_YIELD_SLEEP_MS?: string | number;
   GUARD_DRY_RUN?: string;
+  // Local GeoIP databases (Serverfull): MaxMind GeoLite2 City + ASN
+  MAXMIND_ACCOUNT_ID?: string;
+  MAXMIND_LICENSE_KEY?: string;
+  GEOIP_DATA_DIR?: string;
+  GEOIP_CITY_URL?: string;
+  GEOIP_ASN_URL?: string;
+  GEOIP_SYNC_INTERVAL_HOURS?: string | number;
+  GEOIP_SYNC_RETRY_MINUTES?: string | number;
+  GEOIP_FETCH_TIMEOUT_MS?: string | number;
+  GEOIP_YIELD_CHUNK_KB?: string | number;
+  GEOIP_YIELD_SLEEP_MS?: string | number;
   ACTIVE_DNS_CACHE_TTL?: string | number;
   LOGIN_MAX_ATTEMPTS?: string | number;
   LOGIN_LOCK_WINDOW_SEC?: string | number;

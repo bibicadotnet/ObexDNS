@@ -103,6 +103,7 @@ export function loadConfig(source) {
     zstdLevel: int('BACKUP_ZSTD_LEVEL', 1, 1, 9),
     keepLocal: ['true', '1'].includes(get('BACKUP_KEEP_LOCAL').toLowerCase()),
     localDest: get('BACKUP_LOCAL_DEST'),
+    geoipDir: get('GEOIP_DATA_DIR'),
     yieldChunkKb: int('BACKUP_YIELD_CHUNK_KB', 512, 1, 65536),
     yieldSleepMs: int('BACKUP_YIELD_SLEEP_MS', 10, 0, 1000)
   };

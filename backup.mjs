@@ -210,6 +210,7 @@ const sqlQuote = (p) => `'${p.replace(/'/g, "''")}'`;
 export const EXCLUDE_TOP = [
   'config/.env.bak', //     env-sync's copy of the previous config/.env: only useful on this host
   'backups', //             local backup copies (BACKUP_KEEP_LOCAL): never back up backups
+  'geoip', //               MaxMind databases: downloaded again on the new host
   '.backup_status.json' //  job status for the admin UI: describes THIS host's last run
 ];
 
@@ -240,12 +241,14 @@ const fmtBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 
  * 600), minus the exclusions. The live database (+ -wal/-shm/-journal) is excluded here because the snapshot
  * replaces it, and so is the local backup destination when it lives inside the data dir.
  */
-async function stageDataDir(dataDir, pkgDir, { dbFile, localDest }, log) {
+async function stageDataDir(dataDir, pkgDir, { dbFile, localDest, geoipDir }, log) {
   const top = [...EXCLUDE_TOP];
   const dbRel = relInside(dataDir, dbFile);
   if (dbRel) top.push(dbRel, `${dbRel}-wal`, `${dbRel}-shm`, `${dbRel}-journal`);
   const destRel = localDest ? relInside(dataDir, localDest) : null;
   if (destRel) top.push(destRel);
+  const geoipRel = geoipDir ? relInside(dataDir, geoipDir) : null;
+  if (geoipRel) top.push(geoipRel);
 
   const args = [
     '-C', dataDir, '-cf', '-',
@@ -480,7 +483,7 @@ export async function runBackup(opts = {}) {
     fs.mkdirSync(pkgDir);
     // Everything under the data dir except the live database and the exclusions (.jwt_secret, ssl/, acme/, ...).
     // Staged BEFORE the snapshot so that the snapshot is the only database copy in pkgDir.
-    await stageDataDir(dataDir, pkgDir, { dbFile, localDest }, log);
+    await stageDataDir(dataDir, pkgDir, { dbFile, localDest, geoipDir: cfg.geoipDir }, log);
     await snapshotDatabase(dbFile, path.join(pkgDir, 'dns_worker.sqlite'), log);
 
     const codec = pickCodec(cfg.zstdLevel);
