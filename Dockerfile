@@ -38,7 +38,7 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl openssl cron sqlite3 zstd unzip && \
     rm -rf /var/lib/apt/lists/*
 
-# Install acme.sh client (pinned version, installed with --no-cron to manage scheduling cleanly via Debian cron)
+# Install acme.sh client (latest from master, installed with --no-cron to manage scheduling cleanly via Debian cron)
 ARG ACME_SH_VERSION=master
 RUN curl -fsSL "https://github.com/acmesh-official/acme.sh/archive/${ACME_SH_VERSION}.tar.gz" -o /tmp/acme.sh.tar.gz && \
     tar -xzf /tmp/acme.sh.tar.gz -C /tmp && \

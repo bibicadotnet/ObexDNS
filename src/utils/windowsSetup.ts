@@ -32,6 +32,8 @@ export function generateWindowsSetupScript(options: WindowsSetupOptions): string
   const cleanDotDomain = (options.dotDomain || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
   const dotPrefix = key ? `${key}.` : (cleanDotDomain.startsWith('dot.') ? '' : 'dot.');
   const dotUpstreamLine = cleanDotDomain ? `  - tls://${dotPrefix}${cleanDotDomain}` : '';
+  // The only two values an install really changes in config.yaml
+  const upstreamLines = [`  - ${dohUpstream}`, dotUpstreamLine].filter(Boolean).join('\n');
 
   const reElevateUrl = key ? `${cleanOrigin}/setup.ps1?key=${encodeURIComponent(key)}` : `${cleanOrigin}/setup.ps1`;
 
@@ -160,15 +162,9 @@ public class LockKiller {
             }
         } catch {}
 
-        # 3. Kill processes whose command line references the path or key files
+        # 3. Kill processes whose command line references this exact path (never by bare file name, which could belong to other apps)
         Get-CimInstance Win32_Process -EA SilentlyContinue | ? {
-            \$_.CommandLine -and \$_.ProcessId -ne \$PID -and (
-                \$_.CommandLine -like "*\$path*" -or
-                \$_.CommandLine -like '*dnsproxy.log*' -or
-                \$_.CommandLine -like '*config.yaml*' -or
-                \$_.CommandLine -like '*blacklist.txt*' -or
-                \$_.CommandLine -like '*dns-backup.txt*'
-            )
+            \$_.CommandLine -and \$_.ProcessId -ne \$PID -and \$_.CommandLine -like "*\$path*"
         } | % { Stop-Process -Id \$_.ProcessId -Force -EA SilentlyContinue }
     }
 
@@ -203,11 +199,13 @@ public class LockKiller {
         if (Test-Path \$dir) { Restore-Dns }
         Stop-Service \$svc -Force -EA SilentlyContinue
         \$svc | % { sc.exe stop \$_; sc.exe delete \$_ } | Out-Null
-        Stop-Process -Name dnsproxy, winws, nssm, goodbyedpi, net, net1 -Force -EA SilentlyContinue
+        # Only processes that run from this install folder, never another dnsproxy/winws elsewhere on the machine
+        \$procs = @(Get-Process dnsproxy, winws, nssm, goodbyedpi -EA SilentlyContinue | ? { \$_.Path -like "\$dir\\*" })
+        \$procs | Stop-Process -Force -EA SilentlyContinue
         Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" -EA SilentlyContinue | ? CommandLine -like '*${hostSlug}-startup.vbs*' | % { Stop-Process -Id \$_.ProcessId -Force -EA SilentlyContinue }
         Remove-Item "\$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\${hostSlug}.lnk" -Force -ErrorAction SilentlyContinue
         Unregister-ScheduledTask ${hostSlug}-startup -Confirm:\$false -ErrorAction SilentlyContinue
-        Wait-Process -Name dnsproxy, winws, nssm -Timeout 3 -EA SilentlyContinue
+        if (\$procs) { \$procs | Wait-Process -Timeout 3 -EA SilentlyContinue }
         Unload-WinDivert
         for (\$i = 0; \$i -lt 3 -and (Test-Path \$dir); \$i++) {
             Purge-Directory \$dir
@@ -240,18 +238,43 @@ Say "\`n${hostname} DoH/DoT & Zapret DPI bypass - Auto Installer\`n" Cyan
 # Installs are discovered on THIS machine (NSSM services + C:\\*-doh folders) instead of from a server-side list of
 # domains, so an old install is found whatever domain it came from, even one the server no longer uses.
 # Newest first, oldest last: the oldest install holds the original DNS backup, so its restore must win.
+#
+# A folder is treated as ours only when it carries the full signature this script writes:
+# nssm.exe, uninstall.bat, uninstall.ps1, <slug>-restart.bat, the dnsproxy and zapret folders, and an
+# uninstall.ps1 that names the service '<slug>-dnsproxy' with the SAME slug as the folder name.
+# A folder that merely ends in -doh is never touched.
+function Test-OurInstall(\$d) {
+    if ((Split-Path \$d -Leaf) -match '^([A-Za-z0-9][A-Za-z0-9-]*)-doh\$') { \$slug = \$Matches[1] } else { return \$false }
+    foreach (\$f in 'nssm.exe', 'uninstall.bat', 'uninstall.ps1', "\$slug-restart.bat", 'dnsproxy', 'zapret') {
+        if (!(Test-Path (Join-Path \$d \$f))) { return \$false }
+    }
+    [bool](Select-String -Path (Join-Path \$d 'uninstall.ps1') -SimpleMatch "'\$slug-dnsproxy'" -Quiet)
+}
+
 function Find-OtherInstalls {
     \$found = @{}
     foreach (\$s in Get-CimInstance Win32_Service -EA SilentlyContinue) {
         if (\$s.Name -match '-(winws|dnsproxy)\$' -and \$s.PathName -match '^"?([A-Za-z]:\\\\[^\\\\"]+-doh)\\\\nssm\\.exe') { \$found[\$Matches[1]] = \$true }
     }
-    foreach (\$d in Get-ChildItem 'C:\\' -Directory -Filter '*-doh' -Force -EA SilentlyContinue) {
-        if ((Test-Path "\$(\$d.FullName)\\nssm.exe") -or (Test-Path "\$(\$d.FullName)\\uninstall.ps1")) { \$found[\$d.FullName] = \$true }
-    }
-    \$found.Keys | ? { \$_ -ne \$dir } | sort { if (Test-Path \$_) { (Get-Item \$_).CreationTime } else { [datetime]::MaxValue } } -Descending
+    foreach (\$d in Get-ChildItem 'C:\\' -Directory -Filter '*-doh' -Force -EA SilentlyContinue) { \$found[\$d.FullName] = \$true }
+    \$found.Keys | ? { \$_ -ne \$dir -and (Test-OurInstall \$_) } | sort { (Get-Item \$_).CreationTime } -Descending
 }
 
 \$others = @(Find-OtherInstalls)
+
+# ---- Read the user's current settings into memory BEFORE anything is removed ----
+# Current folder first, then installs from other domains (newest first), so a move to a new domain keeps them.
+\$keep = @{ Config = \$null; Slug = \$null; Blacklist = \$null }
+foreach (\$c in @(\$dir) + \$others) {
+    \$f1 = "\$c\\dnsproxy\\config.yaml"
+    \$f2 = "\$c\\zapret\\blacklist.txt"
+    if (\$null -eq \$keep.Config -and (Test-Path \$f1)) {
+        \$keep.Config = [IO.File]::ReadAllText(\$f1)
+        \$keep.Slug   = (Split-Path \$c -Leaf) -replace '-doh\$', ''
+    }
+    if (\$null -eq \$keep.Blacklist -and (Test-Path \$f2)) { \$keep.Blacklist = [IO.File]::ReadAllText(\$f2) }
+}
+
 foreach (\$o in \$others) {
     Say "Found existing installation at \$o, uninstalling..." Yellow
     # Its own uninstall.ps1 (what uninstall.bat runs, minus the final 'pause') restores DNS and removes everything
@@ -299,36 +322,93 @@ try {
 Remove-Item \$zip
 
 # ---- Config files ----
+# UTF-8 without BOM (a BOM would corrupt the first line of blacklist.txt)
 function Write-Config(\$f, \$c) {
-    try {
-        \$c | Set-Content \$f -Encoding ASCII -Force -EA Stop
-    } catch {
+    \$t   = ((@(\$c) -split '\\r?\\n') -join "\`r\`n").TrimEnd() + "\`r\`n"
+    \$enc = New-Object Text.UTF8Encoding \$false
+    try { [IO.File]::WriteAllText(\$f, \$t, \$enc) }
+    catch {
         Kill-Lockers (Split-Path \$f)
         Start-Sleep -m 500
-        \$c | Set-Content \$f -Encoding ASCII -Force
+        [IO.File]::WriteAllText(\$f, \$t, \$enc)
     }
 }
 
-Write-Config "\$dir\\dnsproxy\\config.yaml" @'
+# A line belongs to an install if its host, turned into a slug, equals that install's slug or ends with -<slug>
+# (dns.bibica.net and x4a35.dns.bibica.net both belong to dns-bibica-net). Anything else is the user's own.
+function Test-Managed(\$v, \$slug) {
+    \$h = ((\$v -replace '^[a-z]+://', '') -replace '[/:?#].*\$', '').ToLower()
+    \$s = \$h -replace '[^a-z0-9]+', '-'
+    \$s -eq \$slug.ToLower() -or \$s.EndsWith('-' + \$slug.ToLower())
+}
+
+# Keep the user's whole config.yaml; only the https:// / tls:// upstream lines of the old install are replaced
+# by the new ones (put at the top of the list). Returns nothing when there is no "upstream:" list to edit.
+function Merge-Upstream(\$text, \$slug, \$new) {
+    \$out = New-Object 'Collections.Generic.List[string]'
+    \$inUp = \$false; \$found = \$false
+    foreach (\$l in (\$text -split '\\r?\\n')) {
+        if (\$l -match '^upstream:\\s*(#.*)?\$') {
+            \$inUp = \$true; \$found = \$true
+            \$out.Add(\$l); \$out.AddRange([string[]]\$new)
+            continue
+        }
+        if (\$inUp) {
+            if (\$l -match '^[^\\s#-]') { \$inUp = \$false }
+            elseif (\$l -match '^\\s*-\\s*["'']?((https|tls)://[^"''\\s#]+)' -and (Test-Managed \$Matches[1] \$slug)) { continue }
+        }
+        \$out.Add(\$l)
+    }
+    if (\$found) { \$out }
+}
+
+\$upstream = @'
+${upstreamLines}
+'@ -split '\\r?\\n'
+
+\$defaultConfig = @'
 listen-addrs:
   - 127.0.0.1
 listen-ports:
   - 53
 upstream:
-  - ${dohUpstream}
-${dotUpstreamLine}
+${upstreamLines}
 bootstrap:
   - 1.1.1.1
   - 8.8.8.8
 cache: false
 '@
 
+\$cfg = \$null
+\$cfgNote = \$null
+if (\$keep.Config) { \$cfg = Merge-Upstream \$keep.Config \$keep.Slug \$upstream }
+\$usedKept = [bool]\$cfg
+if (\$keep.Config -and !\$usedKept) {
+    Write-Config "\$dir\\dnsproxy\\config.yaml.bak" \$keep.Config
+    \$cfgNote = "Your previous config.yaml has no 'upstream:' list, so the default config is in use. Your old file is saved at \$dir\\dnsproxy\\config.yaml.bak"
+}
+\$cfgText = if (\$usedKept) { \$cfg } else { \$defaultConfig }
+Write-Config "\$dir\\dnsproxy\\config.yaml" \$cfgText
+
 # Zapret matches subdomains automatically, so www./store./api. variants are not needed
-Write-Config "\$dir\\zapret\\blacklist.txt" (-split 'pornhub.com linkedin.com medium.com bilibili.tv bbc.com bbc.co.uk steamcommunity.com steampowered.com
+\$defaultBlacklist = -split 'pornhub.com linkedin.com medium.com bilibili.tv bbc.com bbc.co.uk steamcommunity.com steampowered.com
 steamusercontent.com steamstatic.com rsload.net xvideos.com xvideos2.com xvideos3.com xnxx.com xhamster.com nyaa.si
 lrepacks.net voa.gov rfa.org amnesty.org pastebin.com paste.ee javhd.today javhd.com spankbang.com javmost.com
 beeg.com sextop1.net sextop1.sale youporn.com www.wattpad.com mangadex.org fitgirl-repacks.site voatiengviet.com
-voz.vn rou.video')
+voz.vn rou.video'
+
+# New default list + everything in the user's old list that is not a default (their own additions), without duplicates
+\$bl = \$defaultBlacklist
+if (\$null -ne \$keep.Blacklist) {
+    \$have = @{}
+    foreach (\$d in \$defaultBlacklist) { \$have[\$d.ToLower()] = \$true }
+    \$extra = foreach (\$l in (\$keep.Blacklist -split '\\r?\\n')) {
+        \$t = \$l.Trim()
+        if (\$t -and !\$have[\$t.ToLower()]) { \$have[\$t.ToLower()] = \$true; \$t }
+    }
+    \$bl = @(\$defaultBlacklist) + @(\$extra)
+}
+Write-Config "\$dir\\zapret\\blacklist.txt" \$bl
 
 # ---- Helper scripts ----
 @'
@@ -361,13 +441,47 @@ if (!(Test-Path \$hosts)) { "# Default hosts file\`r\`n# 127.0.0.1 localhost\`r\
 Say 'Creating and starting services...'
 New-Svc ${hostSlug}-winws "\$dir\\zapret\\winws.exe" '--wf-tcp=80,443 --wf-udp=443 --hostlist=blacklist.txt --dpi-desync=fake,disorder2 --dpi-desync-fooling=badseq --dpi-desync-repeats=6' 'Zapret WinWS DPI Bypass' 'DPI bypass service for blocked websites' Tcpip *>\$null
 New-Svc ${hostSlug}-dnsproxy "\$dir\\dnsproxy\\dnsproxy.exe" '--config-path=config.yaml --output=dnsproxy.log' 'DNSProxy DoH Service' 'DNS over HTTPS proxy using ${hostname}' Tcpip/${hostSlug}-winws *>\$null
-try {
-    \$svc | % { Start-Service \$_ -EA Stop; Start-Sleep -m 500 }
-    if (!(Test-LocalDns)) { throw 'Services are running but DNS queries fail' }
-} catch {
+
+# Returns nothing on success, otherwise the error text
+function Start-Stack {
+    try {
+        foreach (\$s in \$svc) { Start-Service \$s -EA Stop; Start-Sleep -m 500 }
+        if (Test-LocalDns) { return }
+        'Services are running but DNS queries fail'
+    } catch { "\$_" }
+}
+
+# Tell a port-53 conflict apart from a network/upstream problem
+function Get-Diagnosis {
+    \$ep = @(Get-NetUDPEndpoint -LocalPort 53 -EA SilentlyContinue) + @(Get-NetTCPEndpoint -LocalPort 53 -State Listen -EA SilentlyContinue)
+    \$names = @(\$ep | ? { (\$_.LocalAddress -in '127.0.0.1', '0.0.0.0', '::') -and (\$_.OwningProcess -gt 0) } |
+        % { (Get-Process -Id \$_.OwningProcess -EA SilentlyContinue).ProcessName } | ? { \$_ } | Sort-Object -Unique)
+    if (\$names) { "Port 53 on 127.0.0.1 is already used by: \$(\$names -join ', '). Stop it and run the installer again." }
+    else { 'Port 53 is free, so the cause is the network or the upstream: cannot reach ${hostname}. Check your internet, firewall or VPN.' }
+}
+
+\$err = Start-Stack
+if (\$err -and \$usedKept) {
+    # Failed with the user's config: retry with the default config to learn whether the config is the cause
+    Say "Services failed with your existing config.yaml, retrying with the default config..." Yellow
+    Stop-Service \$svc -Force
+    Write-Config "\$dir\\dnsproxy\\config.yaml.bak" \$cfg
+    Write-Config "\$dir\\dnsproxy\\config.yaml" \$defaultConfig
+    \$err2 = Start-Stack
+    if (\$err2) {
+        # Still failing, so the config was not the cause: put the user's config back
+        Stop-Service \$svc -Force
+        Write-Config "\$dir\\dnsproxy\\config.yaml" \$cfg
+        Remove-Item "\$dir\\dnsproxy\\config.yaml.bak" -Force
+    } else {
+        \$err = \$null
+        \$cfgNote = "Your previous config.yaml did not work and was replaced by the default config. Your old file is saved at \$dir\\dnsproxy\\config.yaml.bak"
+    }
+}
+if (\$err) {
     Stop-Service \$svc -Force
     Restore-Dns
-    Fail "\$_\`nCheck log: \$dir\\dnsproxy\\dnsproxy.log"
+    Fail "\$err\`n\$(Get-Diagnosis)\`nCheck log: \$dir\\dnsproxy\\dnsproxy.log"
 }
 
 # ---- Point system DNS to 127.0.0.1 ----
@@ -399,6 +513,7 @@ foreach (\$t in 'Tiktok.com v16-webapp-prime.tiktok.com', 'Bilibili.com upos-hz-
 Say "\`n========================================\`nInstallation complete!\`n========================================\`n" DarkGray
 Say "System DNS: 127.0.0.1 (${hostname} DoH/DoT + Zapret DPI bypass)\`nServices:   running, auto-start on boot\`n" Cyan
 Say "Install location: \$dir\`nRestart services: \$dir\\${hostSlug}-restart.bat\`nUninstall:        \$dir\\uninstall.bat\`n" Cyan
+if (\$cfgNote) { Say "\$cfgNote\`n" Yellow }
 Say 'Press any key to exit...' DarkGray
 \$null = \$Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
 `;

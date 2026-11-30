@@ -38,6 +38,43 @@ export function formatProfileLabel(profileName?: string, accessPointName?: strin
   return cleanP || cleanAp || '';
 }
 
+/**
+ * Escapes text for an XML plist <string>. Characters that are illegal in XML 1.0 are dropped,
+ * otherwise a name containing them would make the whole .mobileconfig unreadable.
+ */
+export function escapeXml(value: string): string {
+  return String(value)
+    .replace(/[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/**
+ * Builds a Content-Disposition header value that is safe for any file name.
+ * HTTP header values must be ASCII/Latin-1, so a name like "Điện_thoại" would throw and cause a 500.
+ * Sends an ASCII fallback (`filename`) plus the real UTF-8 name (`filename*`, RFC 5987/6266).
+ */
+export function buildAttachmentDisposition(filename: string, asciiFallback: string): string {
+  const fallback = asciiFallback.replace(/[^A-Za-z0-9._-]/g, '_') || 'profile.mobileconfig';
+  const encoded = encodeURIComponent(filename).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+/** Turns text into a plain ASCII file-name part: "Điện thoại" -> "Dien_thoai". */
+export function toAsciiFileTag(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/[^A-Za-z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+}
+
 export function generateAppleMobileConfig(options: AppleMobileConfigOptions): string {
   const cleanOrigin = (options.origin || '').replace(/\/+$/, '');
   let domain = 'obexdns';
@@ -73,6 +110,18 @@ export function generateAppleMobileConfig(options: AppleMobileConfigOptions): st
     ? `Configures encrypted DNS over HTTPS (DoH) for ${label} via ${domain}`
     : `Configures encrypted DNS over HTTPS (DoH) via ${domain}`;
 
+  // Every value placed into the XML goes through escapeXml (names can contain & < > quotes etc.).
+  const x = {
+    dohUrl: escapeXml(dohUrl),
+    payloadDescription: escapeXml(payloadDescription),
+    dohPayloadName: escapeXml(dohPayloadName),
+    description: escapeXml(description),
+    displayName: escapeXml(displayName),
+    identifierKey: escapeXml(key || 'default'),
+    payloadUUID: escapeXml(payloadUUID),
+    profileUUID: escapeXml(profileUUID)
+  };
+
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -87,7 +136,7 @@ export function generateAppleMobileConfig(options: AppleMobileConfigOptions): st
 \t\t\t\t<key>ServerHTTPVersion</key>
 \t\t\t\t<integer>3</integer>
 \t\t\t\t<key>ServerURL</key>
-\t\t\t\t<string>${dohUrl}</string>
+\t\t\t\t<string>${x.dohUrl}</string>
 \t\t\t</dict>
 \t\t\t<key>OnDemandRules</key>
 \t\t\t<array>
@@ -109,29 +158,29 @@ export function generateAppleMobileConfig(options: AppleMobileConfigOptions): st
 \t\t\t\t</dict>
 \t\t\t</array>
 \t\t\t<key>PayloadDescription</key>
-\t\t\t<string>${payloadDescription}</string>
+\t\t\t<string>${x.payloadDescription}</string>
 \t\t\t<key>PayloadDisplayName</key>
-\t\t\t<string>${dohPayloadName}</string>
+\t\t\t<string>${x.dohPayloadName}</string>
 \t\t\t<key>PayloadIdentifier</key>
-\t\t\t<string>com.apple.dnsSettings.managed.${payloadUUID}</string>
+\t\t\t<string>com.apple.dnsSettings.managed.${x.payloadUUID}</string>
 \t\t\t<key>PayloadName</key>
-\t\t\t<string>${dohPayloadName}</string>
+\t\t\t<string>${x.dohPayloadName}</string>
 \t\t\t<key>PayloadType</key>
 \t\t\t<string>com.apple.dnsSettings.managed</string>
 \t\t\t<key>PayloadUUID</key>
-\t\t\t<string>${payloadUUID}</string>
+\t\t\t<string>${x.payloadUUID}</string>
 \t\t\t<key>PayloadVersion</key>
 \t\t\t<integer>1</integer>
 \t\t</dict>
 \t</array>
 \t<key>PayloadDescription</key>
-\t<string>${description}</string>
+\t<string>${x.description}</string>
 \t<key>PayloadDisplayName</key>
-\t<string>${displayName}</string>
+\t<string>${x.displayName}</string>
 \t<key>PayloadIdentifier</key>
-\t<string>com.dnsworker.profile.${key || 'default'}</string>
+\t<string>com.dnsworker.profile.${x.identifierKey}</string>
 \t<key>PayloadName</key>
-\t<string>${displayName}</string>
+\t<string>${x.displayName}</string>
 \t<key>PayloadRemovalDisallowed</key>
 \t<false/>
 \t<key>PayloadScope</key>
@@ -139,7 +188,7 @@ export function generateAppleMobileConfig(options: AppleMobileConfigOptions): st
 \t<key>PayloadType</key>
 \t<string>Configuration</string>
 \t<key>PayloadUUID</key>
-\t<string>${profileUUID}</string>
+\t<string>${x.profileUUID}</string>
 \t<key>PayloadVersion</key>
 \t<integer>1</integer>
 </dict>

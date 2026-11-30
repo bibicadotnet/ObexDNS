@@ -3,7 +3,7 @@ import { ScheduledEvent } from '@cloudflare/workers-types';
 import { readCsrfCookie, createCsrfCookie, generateId } from './lib/auth';
 import { generateLinuxSetupScript } from './utils/linuxSetup';
 import { generateWindowsSetupScript } from './utils/windowsSetup';
-import { generateAppleMobileConfig, formatProfileLabel } from './utils/appleSetup';
+import { generateAppleMobileConfig, formatProfileLabel, buildAttachmentDisposition, toAsciiFileTag } from './utils/appleSetup';
 import { ACCESS_KEY_REGEX } from './utils/validator';
 
 // Middleware imports
@@ -260,7 +260,8 @@ export default {
           }
         }
 
-        const origin = url.searchParams.get('origin') || url.origin;
+        // The origin is always this server's own. Never take it from the query string: it ends up inside the generated profile.
+        const origin = url.origin;
         const xml = generateAppleMobileConfig({
           origin,
           key,
@@ -269,21 +270,27 @@ export default {
           appName
         });
         const appPrefix = appName.toLowerCase().replace(/[^a-z0-9_]/g, '_');
-        const domain = new URL(origin).hostname;
+        const domain = url.hostname;
         const label = formatProfileLabel(profileName, accessPointName, appName);
+        // Real (Unicode) name goes in filename*, ASCII-only copy goes in filename: header values must be Latin-1/ASCII.
+        const rawTag = (label || domain).normalize('NFC');
         const fileTag =
-          (label || domain)
+          rawTag
             .replace(/[^\p{L}\p{N}_-]/gu, '_')
             .replace(/_+/g, '_')
             .replace(/^_|_$/g, '') || 'profile';
+        const asciiTag = toAsciiFileTag(rawTag) || 'profile';
         const filename = key
           ? `${appPrefix}-${fileTag}-${key}.mobileconfig`
+          : `${appPrefix}-default.mobileconfig`;
+        const asciiFilename = key
+          ? `${appPrefix}-${asciiTag}-${key}.mobileconfig`
           : `${appPrefix}-default.mobileconfig`;
 
         return new Response(xml, {
           headers: {
             'Content-Type': 'application/x-apple-aspen-config; charset=utf-8',
-            'Content-Disposition': `attachment; filename="${filename}"`,
+            'Content-Disposition': buildAttachmentDisposition(filename, asciiFilename),
             'Cache-Control': 'no-cache'
           }
         });
@@ -296,7 +303,8 @@ export default {
         if (key && !ACCESS_KEY_REGEX.test(key)) {
           return new Response('# Invalid key parameter', { status: 400 });
         }
-        const origin = url.searchParams.get('origin') || url.origin;
+        // The origin is always this server's own. Never take it from the query string: it is written into a script that runs as admin.
+        const origin = url.origin;
         const dotDomain = resolveSetupDotDomain(origin, env);
         const toolsUrl = env.WINDOWS_TOOLS_URL || 'https://github.com/bibicadotnet/ObexDNS/releases/download/windows-tools-setup/windows-tools-setup.zip';
         const script = generateWindowsSetupScript({
