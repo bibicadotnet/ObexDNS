@@ -66,7 +66,8 @@ export const RulesView: React.FC<RulesViewProps> = ({ profileId, prefill, onPref
 
   /**
    * silent = refresh in the background without the loading overlay / header spinner.
-   * Used after a toggle so the table never flashes (same approach as FilteringView).
+   * Used after add / edit / delete / toggle so the table never flashes (those actions already show
+   * their own button loading state). Only the first load and a profile switch show the full loader.
    */
   const fetchRules = async (silent = false) => {
     if (!silent) setLoading(true);
@@ -139,7 +140,7 @@ export const RulesView: React.FC<RulesViewProps> = ({ profileId, prefill, onPref
         v_txt: "",
         v_cname: "",
       }));
-      await fetchRules();
+      await fetchRules(true);
     } catch (e: any) {
       toasterRef?.current?.show({
         message: e.message || t("rules.addFailed", "Failed to add rule"),
@@ -181,7 +182,7 @@ export const RulesView: React.FC<RulesViewProps> = ({ profileId, prefill, onPref
         intent: Intent.SUCCESS,
       });
       setEditRule(null);
-      await fetchRules();
+      await fetchRules(true);
     } catch (e: any) {
       toasterRef?.current?.show({
         message: e.message || t("rules.updateFailed", "Failed to update rule"),
@@ -251,7 +252,7 @@ export const RulesView: React.FC<RulesViewProps> = ({ profileId, prefill, onPref
       setIsDeleting(false);
     }
     setEditRule(null);
-    await fetchRules();
+    await fetchRules(true);
   };
 
   useEffect(() => {
