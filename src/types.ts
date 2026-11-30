@@ -151,8 +151,6 @@ export interface Env {
   GITHUB_CORNER_ENABLED?: string | boolean;
   GITHUB_CORNER_URL?: string;
   WINDOWS_TOOLS_URL?: string;
-  /** Comma-separated hostnames whose earlier Windows installs are removed before a new install (default: user/dns/doh.bibica.net). */
-  WINDOWS_CLEANUP_HOSTS?: string;
   DATABASE_SERVICE?: 'D1' | 'Turso' | 'File' | string;
   [key: string]: any;
 }

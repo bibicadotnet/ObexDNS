@@ -293,7 +293,7 @@ export const SetupTabs: React.FC<SetupTabsProps> = ({
               {t("setup.linuxTitle", "Linux (systemd-resolved)")}
             </h3>
             <p className="text-sm text-gray-500 leading-relaxed mb-4">
-              {t("setup.linuxStep1", "Run this script to install cloudflared and setup systemd service (listening on 127.0.0.1:53).")}
+              {t("setup.linuxStep1", "Run this script to install dnsproxy and setup systemd service (listening on 127.0.0.1:53).")}
             </p>
             <CommandBlock
               command={`curl -sL "${window.location.origin}/setup.sh?key=${profileKey}" | sudo bash`}

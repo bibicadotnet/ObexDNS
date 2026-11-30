@@ -1,23 +1,133 @@
-export function generateLinuxSetupScript(origin: string, key: string, appName: string = "DNS Shield"): string {
+/**
+ * Linux Automated Setup Shell Script Generator
+ * Installs AdGuard dnsproxy (DoH + DoT) as a systemd service on 127.0.0.1:53 - the same upstream setup
+ * as the Windows installer. Without a key it installs the default profile (DoH /dns-query, DoT dot.<domain>). Re-running the script (any domain / key) replaces the previous install, and an
+ * older cloudflared-based install (cloudflared-dns.service) is removed automatically.
+ */
+
+const SERVICE = 'obexdns-dnsproxy';
+const INSTALL_DIR = '/opt/obexdns-dnsproxy';
+
+export function generateLinuxSetupScript(
+  origin: string,
+  key: string | undefined,
+  appName: string = 'DNS Shield',
+  dotDomain: string = ''
+): string {
+  // This text is executed as root (curl | sudo bash), and appName / origin can come from the request,
+  // so only plain characters are allowed to reach the script.
+  const cleanOrigin = (origin || '').replace(/\/+$/, '');
+  if (!/^https?:\/\/[A-Za-z0-9.\-]+(:\d{1,5})?$/.test(cleanOrigin)) {
+    return `#!/bin/bash\necho "Invalid origin" >&2\nexit 1\n`;
+  }
+  const cleanKey = (key || '').trim();
+  if (cleanKey && !/^[A-Za-z0-9]+$/.test(cleanKey)) {
+    return `#!/bin/bash\necho "Invalid key" >&2\nexit 1\n`;
+  }
+  const safeName = (appName || '').replace(/[^\p{L}\p{N} ._-]/gu, '').trim() || 'DNS Shield';
+  const safeDot = (dotDomain || '').trim().toLowerCase();
+  // No key: default profile (DoH canonical /dns-query, DoT on dot.<domain>), same as the Windows installer.
+  const dohUpstream = cleanKey ? `${cleanOrigin}/${cleanKey}` : `${cleanOrigin}/dns-query`;
+  const dotPrefix = cleanKey ? `${cleanKey}.` : (safeDot.startsWith('dot.') ? '' : 'dot.');
+  const dotLine = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(safeDot) && safeDot.includes('.')
+    ? `\n  - tls://${dotPrefix}${safeDot}`
+    : '';
+  const setupUrl = cleanKey ? `${cleanOrigin}/setup.sh?key=${cleanKey}` : `${cleanOrigin}/setup.sh`;
+
   return `#!/bin/bash
-sudo curl -L 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64' -o /usr/local/bin/cloudflared
-sudo chmod +x /usr/local/bin/cloudflared
-sudo tee /etc/systemd/system/cloudflared-dns.service > /dev/null <<EOF
+# ${safeName} DoH/DoT proxy - Auto Installer (dnsproxy + systemd)
+set -e
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Please run as root, e.g.: curl -sL '${setupUrl}' | sudo bash" >&2
+  exit 1
+fi
+for tool in curl tar systemctl; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "Missing required tool: $tool" >&2; exit 1; }
+done
+
+SERVICE='${SERVICE}'
+DIR='${INSTALL_DIR}'
+
+case "$(uname -m)" in
+  x86_64|amd64)  PLATFORM=linux-amd64 ;;
+  aarch64|arm64) PLATFORM=linux-arm64 ;;
+  armv7*)        PLATFORM=linux-arm7 ;;
+  armv6*)        PLATFORM=linux-arm6 ;;
+  i386|i686)     PLATFORM=linux-386 ;;
+  *) echo "Unsupported CPU architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+
+# ---- Remove the older cloudflared-based install, if any (it would also hold port 53) ----
+if [ -f /etc/systemd/system/cloudflared-dns.service ]; then
+  echo "Found old cloudflared install, removing..."
+  systemctl disable --now cloudflared-dns >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/cloudflared-dns.service /usr/local/bin/cloudflared
+  systemctl daemon-reload
+fi
+
+# ---- Stop the current install (re-run / domain change) before replacing its files ----
+systemctl stop "$SERVICE" >/dev/null 2>&1 || true
+
+# ---- Download the latest dnsproxy release ----
+echo "Downloading dnsproxy ($PLATFORM)..."
+TAG="$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/AdguardTeam/dnsproxy/releases/latest | sed 's#.*/##')"
+case "$TAG" in
+  v[0-9]*) ;;
+  *) echo "Could not detect the latest dnsproxy version" >&2; exit 1 ;;
+esac
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+curl -fsSL "https://github.com/AdguardTeam/dnsproxy/releases/download/$TAG/dnsproxy-$PLATFORM-$TAG.tar.gz" -o "$TMP/dnsproxy.tar.gz"
+tar -xzf "$TMP/dnsproxy.tar.gz" -C "$TMP"
+mkdir -p "$DIR"
+install -m 755 "$TMP/$PLATFORM/dnsproxy" "$DIR/dnsproxy"
+
+# ---- Config ----
+cat > "$DIR/config.yaml" <<'EOF'
+listen-addrs:
+  - 127.0.0.1
+listen-ports:
+  - 53
+upstream:
+  - ${dohUpstream}${dotLine}
+bootstrap:
+  - 1.1.1.1
+  - 8.8.8.8
+cache: false
+EOF
+
+# ---- systemd service ----
+cat > "/etc/systemd/system/$SERVICE.service" <<'EOF'
 [Unit]
-Description=${appName} DoH Proxy
-After=network.target
+Description=${safeName} DoH/DoT Proxy (dnsproxy)
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/cloudflared proxy-dns --upstream ${origin}/${key} --port 53
+WorkingDirectory=${INSTALL_DIR}
+ExecStart=${INSTALL_DIR}/dnsproxy --config-path=config.yaml
 Restart=always
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
 EOF
-sudo systemctl daemon-reload
-sudo systemctl enable --now cloudflared-dns
-echo "${appName} DoH Proxy installed successfully."
+
+systemctl daemon-reload
+systemctl enable "$SERVICE" >/dev/null 2>&1
+systemctl restart "$SERVICE"
+
+sleep 2
+if ! systemctl is-active --quiet "$SERVICE"; then
+  echo "dnsproxy failed to start (is something else already using port 53?):" >&2
+  journalctl -u "$SERVICE" -n 15 --no-pager >&2 || true
+  exit 1
+fi
+
+echo "${safeName} DoH/DoT Proxy ($TAG) installed successfully."
 echo "Please change your system DNS to 127.0.0.1"
+echo "Uninstall: sudo systemctl disable --now $SERVICE && sudo rm -rf $DIR /etc/systemd/system/$SERVICE.service"
 `;
 }

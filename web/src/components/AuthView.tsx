@@ -39,7 +39,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   handleLogout,
 }) => {
   const [isLogin, setIsLogin] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<"doh" | "dot" | "apple" | "windows">("doh");
+  const [activeTab, setActiveTab] = useState<"doh" | "dot" | "apple" | "windows" | "linux">("doh");
   const { t } = useTranslation();
   const { appName, appLogoUrl } = useBranding();
 
@@ -50,6 +50,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const origin = typeof window !== "undefined" ? window.location.origin : "https://dns.example.com";
   const currentHostname = typeof window !== "undefined" ? window.location.hostname : "dns.example.com";
   const defaultWindowsCmd = `irm "${origin}/setup.ps1" | iex`;
+  const defaultLinuxCmd = `curl -sL "${origin}/setup.sh" | sudo bash`;
   const defaultAppleUrl = `${origin}/apple`;
   const defaultDohUrl = `${origin}/dns-query`;
   const defaultDotHost = currentHostname.startsWith("dot.") ? currentHostname : `dot.${currentHostname}`;
@@ -200,7 +201,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </div>
           )}
 
-          {/* Instant connection (Windows, Apple, DoH, DoT - Default Account) */}
+          {/* Instant connection (Windows, Linux, Apple, DoH, DoT - Default Account) */}
           {!isLocked && (
             <div className="min-w-0 lg:col-start-1 lg:row-start-2">
               <div className="p-5 sm:p-6 rounded-2xl bg-white border border-[#d0d7de] shadow-xs space-y-4">
@@ -212,9 +213,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     </span>
                   </div>
 
-                  {/* Multi-platform Tab Switcher (DoH / DoT / Apple / Windows) */}
+                  {/* Multi-platform Tab Switcher (DoH / DoT / Apple / Windows / Linux) */}
                   <div className="flex w-full max-w-full overflow-x-auto p-1 bg-gray-100 rounded-lg text-xs font-semibold border border-gray-200 [scrollbar-width:none] sm:w-auto [&::-webkit-scrollbar]:hidden">
-                    {(["doh", "dot", "apple", "windows"] as const).map((tab) => (
+                    {(["doh", "dot", "apple", "windows", "linux"] as const).map((tab) => (
                       <button
                         key={tab}
                         type="button"
@@ -231,7 +232,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                           ? t("auth.tabAndroid", "Android")
                           : tab === "apple"
                           ? t("auth.tabApple", "Apple")
-                          : t("auth.tabWindows", "Windows")}
+                          : tab === "windows"
+                          ? t("auth.tabWindows", "Windows")
+                          : t("auth.tabLinux", "Linux")}
                       </button>
                     ))}
                   </div>
@@ -242,6 +245,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   {activeTab === "dot" && t("auth.dotInstantDesc", "Use for Android Private DNS or network routers supporting DNS-over-TLS (port 853).")}
                   {activeTab === "apple" && t("auth.appleInstantDesc", "Open in Safari (iOS / macOS), Apple TV, or download the .mobileconfig profile.")}
                   {activeTab === "windows" && t("auth.windowsInstantDesc", "Run in PowerShell (Admin) to automatically configure DoH & Zapret DPI bypass.")}
+                  {activeTab === "linux" && t("auth.linuxInstantDesc", "Run in a terminal to install dnsproxy as a systemd service (DoH + DoT on 127.0.0.1:53).")}
                 </p>
 
                 {/* Active Endpoint with 1-click Copy & Direct Download */}
@@ -252,6 +256,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       {activeTab === "dot" && "Android Private DNS / DoT Hostname"}
                       {activeTab === "apple" && "Safari / Apple TV URL (macOS / iOS / tvOS)"}
                       {activeTab === "windows" && "PowerShell (Windows 10 / 11)"}
+                      {activeTab === "linux" && "Terminal (Linux with systemd)"}
                     </span>
                     {/* break-all (not truncate): long values such as the PowerShell command stay fully readable on narrow screens */}
                     <code className="text-xs sm:text-sm font-mono text-[#0969da] font-semibold break-all select-all mt-0.5">
@@ -259,6 +264,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       {activeTab === "dot" && defaultDotHost}
                       {activeTab === "apple" && defaultAppleUrl}
                       {activeTab === "windows" && defaultWindowsCmd}
+                      {activeTab === "linux" && defaultLinuxCmd}
                     </code>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -282,6 +288,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                             ? defaultDotHost
                             : activeTab === "apple"
                             ? defaultAppleUrl
+                            : activeTab === "linux"
+                            ? defaultLinuxCmd
                             : defaultWindowsCmd;
                         handleCopy(activeTab, textToCopy);
                       }}

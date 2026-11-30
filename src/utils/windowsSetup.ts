@@ -9,12 +9,6 @@ export interface WindowsSetupOptions {
   key?: string;
   dotDomain?: string;
   packageUrl?: string;
-  /**
-   * Other hostnames whose earlier installs (C:\<host-slug>-doh) are uninstalled (via their own uninstall.ps1)
-   * before installing, so installs made from different domains never run side by side.
-   * The current host is handled by the regular cleanup and is skipped here.
-   */
-  cleanupHosts?: string[];
 }
 
 export function generateWindowsSetupScript(options: WindowsSetupOptions): string {
@@ -28,12 +22,6 @@ export function generateWindowsSetupScript(options: WindowsSetupOptions): string
 
   // Derive hostSlug from hostname (e.g. "user.bibica.net" -> "user-bibica-net")
   const hostSlug = hostname.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'obexdns';
-
-  // Installs of the other hosts to remove first. Slugs are restricted to [a-z0-9-], so they are safe inside PowerShell quotes/paths.
-  const toSlug = (h: string) =>
-    h.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/:].*$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  const otherSlugs = Array.from(new Set((options.cleanupHosts || []).map(toSlug).filter((s) => s && s !== hostSlug)));
-  const otherSlugList = otherSlugs.map((s) => `'${s}'`).join(', ');
 
   const defaultToolsUrl = 'https://github.com/bibicadotnet/ObexDNS/releases/download/windows-tools-setup/windows-tools-setup.zip';
   const packageUrl = options.packageUrl && options.packageUrl.trim() ? options.packageUrl.trim() : defaultToolsUrl;
@@ -249,18 +237,35 @@ function New-Svc(\$n, \$exe, \$p, \$disp, \$desc, \$dep) {
 Say "\`n${hostname} DoH/DoT & Zapret DPI bypass - Auto Installer\`n" Cyan
 
 # ---- Uninstall installs made from other domains first, so two copies never run side by side ----
-# Each one is removed by its own uninstall.ps1 (what uninstall.bat runs, minus the final 'pause').
+# Installs are discovered on THIS machine (NSSM services + C:\\*-doh folders) instead of from a server-side list of
+# domains, so an old install is found whatever domain it came from, even one the server no longer uses.
 # Newest first, oldest last: the oldest install holds the original DNS backup, so its restore must win.
-\$others = @(@(${otherSlugList}) | % { "C:\\\$_-doh" } | ? { Test-Path \$_ } | sort { (Get-Item \$_).CreationTime } -Descending)
+function Find-OtherInstalls {
+    \$found = @{}
+    foreach (\$s in Get-CimInstance Win32_Service -EA SilentlyContinue) {
+        if (\$s.Name -match '-(winws|dnsproxy)\$' -and \$s.PathName -match '^"?([A-Za-z]:\\\\[^\\\\"]+-doh)\\\\nssm\\.exe') { \$found[\$Matches[1]] = \$true }
+    }
+    foreach (\$d in Get-ChildItem 'C:\\' -Directory -Filter '*-doh' -Force -EA SilentlyContinue) {
+        if ((Test-Path "\$(\$d.FullName)\\nssm.exe") -or (Test-Path "\$(\$d.FullName)\\uninstall.ps1")) { \$found[\$d.FullName] = \$true }
+    }
+    \$found.Keys | ? { \$_ -ne \$dir } | sort { if (Test-Path \$_) { (Get-Item \$_).CreationTime } else { [datetime]::MaxValue } } -Descending
+}
+
+\$others = @(Find-OtherInstalls)
 foreach (\$o in \$others) {
+    Say "Found existing installation at \$o, uninstalling..." Yellow
+    # Its own uninstall.ps1 (what uninstall.bat runs, minus the final 'pause') restores DNS and removes everything
     if (Test-Path "\$o\\uninstall.ps1") {
-        Say "Found existing installation at \$o, uninstalling..." Yellow
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File "\$o\\uninstall.ps1"
     }
-    if (Test-Path \$o) {
-        Purge-Directory \$o
-    }
+    # Fallback if uninstall.ps1 is missing or did not finish: remove its services / startup entries by name
+    \$slug = (Split-Path \$o -Leaf) -replace '-doh\$', ''
+    foreach (\$n in "\$slug-winws", "\$slug-dnsproxy") { sc.exe stop \$n | Out-Null; sc.exe delete \$n | Out-Null }
+    Unregister-ScheduledTask "\$slug-startup" -Confirm:\$false -ErrorAction SilentlyContinue
+    Remove-Item "\$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\$slug.lnk" -Force -ErrorAction SilentlyContinue
+    Purge-Directory \$o
 }
+if (\$others) { Unload-WinDivert }
 \$left = @(\$others | ? { Test-Path \$_ })
 if (\$left) {
     Say "Note: Some files in \$(\$left -join ', ') are locked (e.g. open log or driver) and will be removed on reboot. Services have been removed. Continuing installation..." Yellow

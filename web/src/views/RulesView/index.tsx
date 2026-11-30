@@ -64,8 +64,12 @@ export const RulesView: React.FC<RulesViewProps> = ({ profileId, prefill, onPref
     }
   }, [prefill, onPrefillUsed]);
 
-  const fetchRules = async () => {
-    setLoading(true);
+  /**
+   * silent = refresh in the background without the loading overlay / header spinner.
+   * Used after a toggle so the table never flashes (same approach as FilteringView).
+   */
+  const fetchRules = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [rulesData, profileData] = await Promise.all([
         getProfileRules(profileId),
@@ -77,7 +81,7 @@ export const RulesView: React.FC<RulesViewProps> = ({ profileId, prefill, onPref
     } catch (e) {
       console.error("Failed to fetch data", e);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -230,7 +234,10 @@ export const RulesView: React.FC<RulesViewProps> = ({ profileId, prefill, onPref
         return next;
       });
       pendingToggles.current--;
-      if (pendingToggles.current === 0) await fetchRules();
+      // Resync with the server only once every toggle has settled, and silently: a full
+      // reload would flash the overlay + spinner on every switch and overwrite a later
+      // optimistic flip with stale server state.
+      if (pendingToggles.current === 0) await fetchRules(true);
     }
   };
 

@@ -28,6 +28,19 @@ let filterMigrationChecked = false;
 
 const TURNSTILE_SCRIPT_URL = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onloadTurnstileCallback';
 const TURNSTILE_HINT_TTL_MS = 60_000;
+
+/**
+ * DoT hostname for the setup scripts: follows the domain the user opened (same as the DoH upstream), so the
+ * installed config is consistent. SERVERFULL_DOT_DOMAIN is only the fallback when the origin is an IP / localhost.
+ * The TLS certificate must cover <key>.<that domain> (wildcard SAN) and bare <that domain>.
+ */
+function resolveSetupDotDomain(origin: string, env: Env): string {
+  try {
+    const h = new URL(origin).hostname.toLowerCase();
+    if (h.includes('.') && !h.includes(':') && !/^[\d.]+$/.test(h)) return h;
+  } catch { /* invalid origin: fall back to env below */ }
+  return env.SERVERFULL_DOT_DOMAIN || env.DOT_DOMAIN || '';
+}
 let turnstileHintCache: { value: boolean; expiresAt: number } | null = null;
 
 /**
@@ -210,12 +223,13 @@ export default {
 
       // Linux Setup Script Route
       if (url.pathname === '/setup.sh') {
-        const key = url.searchParams.get('key');
-        if (!key || !ACCESS_KEY_REGEX.test(key)) {
-          return new Response('Missing or invalid key parameter', { status: 400 });
+        // key is optional: without it the script installs the default profile (DoH /dns-query + DoT on dot.<domain>).
+        const key = url.searchParams.get('key') || undefined;
+        if (key && !ACCESS_KEY_REGEX.test(key)) {
+          return new Response('Invalid key parameter', { status: 400 });
         }
         const appName = url.searchParams.get('appName') || env.APP_NAME || 'DNS Shield';
-        const script = generateLinuxSetupScript(url.origin, key, appName);
+        const script = generateLinuxSetupScript(url.origin, key, appName, resolveSetupDotDomain(url.origin, env));
         return new Response(script, {
           headers: {
             'Content-Type': 'text/plain; charset=utf-8',
@@ -283,25 +297,13 @@ export default {
           return new Response('# Invalid key parameter', { status: 400 });
         }
         const origin = url.searchParams.get('origin') || url.origin;
-        // DoT hostname follows the domain the user opened (same as the DoH upstream), so the installed config
-        // is consistent. SERVERFULL_DOT_DOMAIN is only the fallback when the origin is an IP / localhost.
-        // The TLS certificate must cover <key>.<that domain> (wildcard SAN) and bare <that domain>.
-        let dotDomain = '';
-        try {
-          const h = new URL(origin).hostname.toLowerCase();
-          if (h.includes('.') && !h.includes(':') && !/^[\d.]+$/.test(h)) dotDomain = h;
-        } catch { /* invalid origin: fall back to env below */ }
-        if (!dotDomain) dotDomain = env.SERVERFULL_DOT_DOMAIN || env.DOT_DOMAIN || '';
+        const dotDomain = resolveSetupDotDomain(origin, env);
         const toolsUrl = env.WINDOWS_TOOLS_URL || 'https://github.com/bibicadotnet/ObexDNS/releases/download/windows-tools-setup/windows-tools-setup.zip';
-        // Hosts whose earlier Windows installs (C:\<host-slug>-doh) are removed before the new install.
-        const cleanupHosts = (env.WINDOWS_CLEANUP_HOSTS || 'user.bibica.net,dns.bibica.net,doh.bibica.net')
-          .split(',').map((h: string) => h.trim()).filter(Boolean);
         const script = generateWindowsSetupScript({
           origin,
           key,
           dotDomain,
-          packageUrl: toolsUrl,
-          cleanupHosts
+          packageUrl: toolsUrl
         });
         return new Response(script, {
           headers: {
