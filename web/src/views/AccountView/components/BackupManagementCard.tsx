@@ -76,7 +76,7 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
       setBackups(await listBackups());
       setConnection("ok");
     } catch (e: any) {
-      setListError(e.message || t("account.backupListFailed", "Không tải được danh sách bản sao lưu"));
+      setListError(e.message || t("account.backupListFailed", "Could not load the backup list"));
       setConnection("error");
     } finally {
       setListLoading(false);
@@ -116,11 +116,11 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
   useEffect(() => {
     if (wasRunning.current && !running && job) {
       if (job.state === "success") {
-        toast(t("account.backupRunSuccess", "Đã sao lưu thành công lên S3!"), Intent.SUCCESS, "tick");
+        toast(t("account.backupRunSuccess", "Backup completed and uploaded to S3 successfully!"), Intent.SUCCESS, "tick");
         void loadList();
       } else {
         toast(
-          `${t("account.backupRunFailed", "Sao lưu thất bại")}${job.error ? `: ${job.error}` : ""}`,
+          `${t("account.backupRunFailed", "Backup failed")}${job.error ? `: ${job.error}` : ""}`,
           Intent.DANGER,
           "error"
         );
@@ -139,11 +139,11 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
     try {
       const res = await testBackupConnection();
       setConnection("ok");
-      toast(res.message || t("account.backupTestSuccess", "Kết nối S3 thành công!"), Intent.SUCCESS, "tick");
+      toast(res.message || t("account.backupTestSuccess", "S3 connection successful!"), Intent.SUCCESS, "tick");
     } catch (e: any) {
       console.error(e);
       setConnection("error");
-      toast(e.message || t("account.backupTestFailed", "Kết nối S3 thất bại"), Intent.DANGER, "error");
+      toast(e.message || t("account.backupTestFailed", "S3 connection failed"), Intent.DANGER, "error");
     } finally {
       setTesting(false);
     }
@@ -154,7 +154,7 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
     try {
       const { alreadyRunning } = await startBackup();
       if (alreadyRunning) {
-        toast(t("account.backupAlreadyRunning", "Một bản sao lưu đang chạy."), Intent.WARNING, "info-sign");
+        toast(t("account.backupAlreadyRunning", "A backup is already running."), Intent.WARNING, "info-sign");
       }
       // Reflect the running state right away; polling takes over from here
       const s = await getBackupStatus();
@@ -172,7 +172,7 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
       );
     } catch (e: any) {
       console.error(e);
-      toast(e.message || t("account.backupRunFailed", "Sao lưu thất bại"), Intent.DANGER, "error");
+      toast(e.message || t("account.backupRunFailed", "Backup failed"), Intent.DANGER, "error");
     } finally {
       setStarting(false);
     }
@@ -182,10 +182,10 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
     setDownloadingName(name);
     try {
       await downloadBackup(name);
-      toast(t("account.backupDownloadStarted", "Đang tải trực tiếp từ kho lưu trữ…"), Intent.SUCCESS, "tick");
+      toast(t("account.backupDownloadStarted", "Downloading directly from storage…"), Intent.SUCCESS, "tick");
     } catch (e: any) {
       console.error(e);
-      toast(e.message || t("account.backupDownloadFailed", "Tải bản sao lưu thất bại"), Intent.DANGER, "error");
+      toast(e.message || t("account.backupDownloadFailed", "Download backup failed"), Intent.DANGER, "error");
     } finally {
       setDownloadingName(null);
     }
@@ -193,11 +193,11 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
 
   const phaseLabel = (phase?: string) => {
     switch (phase) {
-      case "snapshot": return t("account.backupPhaseSnapshot", "Đang chụp snapshot cơ sở dữ liệu…");
-      case "archive": return t("account.backupPhaseArchive", "Đang nén dữ liệu…");
-      case "verify": return t("account.backupPhaseVerify", "Đang kiểm tra bản sao lưu…");
-      case "upload": return t("account.backupPhaseUpload", "Đang tải lên kho lưu trữ…");
-      default: return t("account.backupPhaseStarting", "Đang khởi động…");
+      case "snapshot": return t("account.backupPhaseSnapshot", "Snapshotting the database…");
+      case "archive": return t("account.backupPhaseArchive", "Compressing data…");
+      case "verify": return t("account.backupPhaseVerify", "Verifying the backup…");
+      case "upload": return t("account.backupPhaseUpload", "Uploading to storage…");
+      default: return t("account.backupPhaseStarting", "Starting…");
     }
   };
 
@@ -211,7 +211,7 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
         <div className="flex items-center gap-2">
           <Cloud size={20} className="text-blue-500" />
           <H4 className="section-title m-0">
-            {t("account.backupTitle", "Sao lưu đám mây (S3 / R2)")}
+            {t("account.backupTitle", "Cloud Backup (S3 / R2)")}
           </H4>
         </div>
         <Tag
@@ -221,10 +221,10 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
           icon={connection === "checking" ? <Spinner size={12} /> : undefined}
         >
           {connection === "ok"
-            ? t("account.backupConnected", "Đã kết nối")
+            ? t("account.backupConnected", "Connected")
             : connection === "error"
-            ? t("account.backupConnectionError", "Lỗi kết nối")
-            : t("account.backupChecking", "Đang kiểm tra…")}
+            ? t("account.backupConnectionError", "Connection error")
+            : t("account.backupChecking", "Checking…")}
         </Tag>
       </div>
 
@@ -245,16 +245,16 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
         </div>
         <div>
           <span className="text-gray-500 font-medium block text-xs">
-            {t("account.backupCron", "Lịch tự động (Cron)")}:
+            {t("account.backupCron", "Schedule (Cron)")}:
           </span>
           <span className="font-semibold text-gray-800">{status.cron || "0 2 * * *"}</span>
         </div>
         <div>
           <span className="text-gray-500 font-medium block text-xs">
-            {t("account.backupKeepDays", "Thời gian lưu trữ")}:
+            {t("account.backupKeepDays", "Retention")}:
           </span>
           <span className="font-semibold text-gray-800">
-            {status.keepDays || 30} {t("account.backupDays", "ngày")}
+            {status.keepDays || 30} {t("account.backupDays", "days")}
           </span>
         </div>
       </div>
@@ -268,16 +268,16 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
           </div>
         ) : job?.state === "failed" ? (
           <div className="text-red-600 break-words">
-            <span className="font-medium">{t("account.backupLastFailed", "Lần sao lưu gần nhất thất bại")}</span>
+            <span className="font-medium">{t("account.backupLastFailed", "The last backup failed")}</span>
             {job.error ? `: ${job.error}` : ""}
           </div>
         ) : null}
         <div className="text-gray-600 text-xs">
-          {t("account.backupLastSuccess", "Lần thành công gần nhất")}:{" "}
+          {t("account.backupLastSuccess", "Last successful backup")}:{" "}
           <span className="font-semibold text-gray-800">
             {lastSuccess
               ? `${formatTime(lastSuccess.finishedAt)} · ${formatBytes(lastSuccess.sizeBytes)}`
-              : t("account.backupNever", "chưa có")}
+              : t("account.backupNever", "none yet")}
           </span>
         </div>
       </div>
@@ -289,7 +289,7 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
           onClick={handleTestConnection}
           className="rounded-lg! font-medium! text-xs!"
         >
-          {t("account.backupTestBtn", "Kiểm tra kết nối")}
+          {t("account.backupTestBtn", "Test Connection")}
         </Button>
 
         <Button
@@ -300,7 +300,7 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
           onClick={handleRunBackup}
           className="rounded-lg! font-medium! text-xs!"
         >
-          {t("account.backupRunBtn", "Sao lưu ngay")}
+          {t("account.backupRunBtn", "Backup Now")}
         </Button>
       </div>
 
@@ -308,7 +308,7 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
       <div className="space-y-2 pt-1">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-gray-600">
-            {t("account.backupListTitle", "Các bản sao lưu trên kho lưu trữ")}
+            {t("account.backupListTitle", "Backups in storage")}
             {backups ? ` (${backups.length})` : ""}
           </span>
           <Button
@@ -317,14 +317,14 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
             icon={<RefreshCw size={14} />}
             loading={listLoading}
             onClick={() => void loadList()}
-            aria-label={t("account.backupListRefresh", "Làm mới danh sách")}
+            aria-label={t("account.backupListRefresh", "Refresh list")}
           />
         </div>
 
         {listError ? (
           <div className="text-xs text-red-600 break-words">{listError}</div>
         ) : backups && visibleBackups.length === 0 ? (
-          <div className="text-xs text-gray-500">{t("account.backupListEmpty", "Chưa có bản sao lưu nào.")}</div>
+          <div className="text-xs text-gray-500">{t("account.backupListEmpty", "No backups yet.")}</div>
         ) : (
           <ul
             className={`divide-y divide-gray-100 border border-gray-100 rounded-xl ${
@@ -336,7 +336,7 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
                 <div className="min-w-0">
                   <div className="font-semibold text-gray-800 truncate" title={b.name}>
                     {b.name.startsWith("latest.")
-                      ? t("account.backupLatest", "Bản mới nhất")
+                      ? t("account.backupLatest", "Latest backup")
                       : b.name}
                   </div>
                   <div className="text-gray-500">
@@ -350,7 +350,7 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
                   onClick={() => void handleDownload(b.name)}
                   className="rounded-lg! font-medium! text-xs!"
                 >
-                  {t("account.backupDownloadBtn", "Tải về")}
+                  {t("account.backupDownloadBtn", "Download")}
                 </Button>
               </li>
             ))}
@@ -360,8 +360,8 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
         {!listError && allBackups.length > LIST_COLLAPSED && (
           <Button minimal small fill onClick={() => setExpanded((v) => !v)} className="text-xs!">
             {expanded
-              ? t("account.backupShowLess", "Thu gọn")
-              : t("account.backupShowAll", "Xem tất cả ({{count}})", { count: allBackups.length })}
+              ? t("account.backupShowLess", "Show less")
+              : t("account.backupShowAll", "Show all ({{count}})", { count: allBackups.length })}
           </Button>
         )}
       </div>
