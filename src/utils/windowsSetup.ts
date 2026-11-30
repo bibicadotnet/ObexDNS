@@ -465,7 +465,7 @@ if (\$err -and \$usedKept) {
     # Failed with the user's config: retry with the default config to learn whether the config is the cause
     Say "Services failed with your existing config.yaml, retrying with the default config..." Yellow
     Stop-Service \$svc -Force
-    Write-Config "\$dir\\dnsproxy\\config.yaml.bak" \$cfg
+    Write-Config "\$dir\\dnsproxy\\config.yaml.bak" \$keep.Config
     Write-Config "\$dir\\dnsproxy\\config.yaml" \$defaultConfig
     \$err2 = Start-Stack
     if (\$err2) {
