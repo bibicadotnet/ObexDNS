@@ -35,3 +35,6 @@ test/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# Local IP database builder
+ip-data
