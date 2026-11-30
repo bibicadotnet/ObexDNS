@@ -11,7 +11,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: write
     timeout-minutes: 60
     defaults:
       run:
@@ -65,7 +64,6 @@ jobs:
 
       - name: Set release variables
         run: |
-          echo "TAG_NAME=$(TZ=UTC date +"%Y.%m.%d")" >> $GITHUB_ENV
           echo "RELEASE_TIME=$(TZ=UTC date +"%Y-%m-%d %H:%M:%S UTC")" >> $GITHUB_ENV
 
       - name: Upload to Releases
@@ -73,8 +71,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ env.TAG_NAME }}
-          name: Merged IP Database ${{ env.TAG_NAME }}
+          tag_name: ip-data
+          name: Merged IP Database (Latest)
           body: |
             Merged IP geolocation database updated on ${{ env.RELEASE_TIME }}
             
@@ -94,26 +92,12 @@ jobs:
             ## Usage
             ```bash
             # Download
-            wget https://github.com/${{ github.repository }}/releases/latest/download/Merged-IP.mmdb
+            wget [https://github.com/$](https://github.com/$){{ github.repository }}/releases/download/ip-data/Merged-IP.mmdb
             
             # Lookup example (using mmdblookup)
             mmdblookup --file Merged-IP.mmdb --ip 8.8.8.8
             ```
           files: |
             ip-data/Merged-IP.mmdb
-          make_latest: true
+          make_latest: false
           fail_on_unmatched_files: true
-
-      - name: Remove old Releases
-        uses: dev-drprasad/delete-older-releases@v0.3.4
-        with:
-          keep_latest: 2
-          delete_tags: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Delete workflow runs
-        uses: Mattraks/delete-workflow-runs@v2
-        with:
-          retain_days: 0
-          keep_minimum_runs: 2
