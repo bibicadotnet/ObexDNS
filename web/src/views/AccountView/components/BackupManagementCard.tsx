@@ -28,7 +28,8 @@ export interface BackupManagementCardProps {
 }
 
 const POLL_INTERVAL_MS = 2000;
-const LIST_LIMIT = 8;
+/** Rows shown before "Show all": keeps the card short, especially on phones. */
+const LIST_COLLAPSED = 5;
 
 function formatBytes(bytes: number): string {
   if (!bytes) return "0 B";
@@ -54,6 +55,9 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
   const [backups, setBackups] = useState<BackupItem[] | null>(null);
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  // Result of the last real call to the bucket (list or "Test connection"); drives the badge in the header.
+  const [connection, setConnection] = useState<"checking" | "ok" | "error">("checking");
 
   const configured = Boolean(status?.configured);
   const running = Boolean(job?.running);
@@ -67,10 +71,13 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
   const loadList = useCallback(async () => {
     setListLoading(true);
     setListError(null);
+    setConnection("checking");
     try {
       setBackups(await listBackups());
+      setConnection("ok");
     } catch (e: any) {
       setListError(e.message || t("account.backupListFailed", "Không tải được danh sách bản sao lưu"));
+      setConnection("error");
     } finally {
       setListLoading(false);
     }
@@ -131,9 +138,11 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
     setTesting(true);
     try {
       const res = await testBackupConnection();
+      setConnection("ok");
       toast(res.message || t("account.backupTestSuccess", "Kết nối S3 thành công!"), Intent.SUCCESS, "tick");
     } catch (e: any) {
       console.error(e);
+      setConnection("error");
       toast(e.message || t("account.backupTestFailed", "Kết nối S3 thất bại"), Intent.DANGER, "error");
     } finally {
       setTesting(false);
@@ -193,7 +202,8 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
   };
 
   const lastSuccess = job?.lastSuccess;
-  const visibleBackups = (backups ?? []).slice(0, LIST_LIMIT);
+  const allBackups = backups ?? [];
+  const visibleBackups = expanded ? allBackups : allBackups.slice(0, LIST_COLLAPSED);
 
   return (
     <Card elevation={Elevation.ONE} className="p-5 sm:p-6 rounded-2xl bg-white border border-[#d0d7de] shadow-xs space-y-5">
@@ -204,8 +214,17 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
             {t("account.backupTitle", "Sao lưu đám mây (S3 / R2)")}
           </H4>
         </div>
-        <Tag intent={Intent.SUCCESS} round minimal>
-          {status.bucket || t("account.backupConfigured", "Đã cấu hình")}
+        <Tag
+          intent={connection === "ok" ? Intent.SUCCESS : connection === "error" ? Intent.DANGER : Intent.NONE}
+          round
+          minimal
+          icon={connection === "checking" ? <Spinner size={12} /> : undefined}
+        >
+          {connection === "ok"
+            ? t("account.backupConnected", "Đã kết nối")
+            : connection === "error"
+            ? t("account.backupConnectionError", "Lỗi kết nối")
+            : t("account.backupChecking", "Đang kiểm tra…")}
         </Tag>
       </div>
 
@@ -290,6 +309,7 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-gray-600">
             {t("account.backupListTitle", "Các bản sao lưu trên kho lưu trữ")}
+            {backups ? ` (${backups.length})` : ""}
           </span>
           <Button
             minimal
@@ -306,7 +326,11 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
         ) : backups && visibleBackups.length === 0 ? (
           <div className="text-xs text-gray-500">{t("account.backupListEmpty", "Chưa có bản sao lưu nào.")}</div>
         ) : (
-          <ul className="divide-y divide-gray-100 border border-gray-100 rounded-xl overflow-hidden">
+          <ul
+            className={`divide-y divide-gray-100 border border-gray-100 rounded-xl ${
+              expanded ? "max-h-80 overflow-y-auto" : "overflow-hidden"
+            }`}
+          >
             {visibleBackups.map((b) => (
               <li key={b.name} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
                 <div className="min-w-0">
@@ -331,6 +355,14 @@ export const BackupManagementCard: React.FC<BackupManagementCardProps> = ({
               </li>
             ))}
           </ul>
+        )}
+
+        {!listError && allBackups.length > LIST_COLLAPSED && (
+          <Button minimal small fill onClick={() => setExpanded((v) => !v)} className="text-xs!">
+            {expanded
+              ? t("account.backupShowLess", "Thu gọn")
+              : t("account.backupShowAll", "Xem tất cả ({{count}})", { count: allBackups.length })}
+          </Button>
         )}
       </div>
     </Card>
