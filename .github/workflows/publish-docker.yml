@@ -1,16 +1,13 @@
-name: Publish Bunny to Docker Hub
+name: Publish to Docker Hub
 
 permissions:
   contents: read
 
 on:
-  push:
-    branches:
-      - bunny
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to publish (leave blank to auto-detect from latest Git tag or package.json)'
+        description: 'Version to publish (leave blank to auto-detect from latest Git tag)'
         required: false
         type: string
 
@@ -20,7 +17,7 @@ concurrency:
 
 jobs:
   publish_docker:
-    name: Build and Publish Multi-Arch Bunny Image to Docker Hub
+    name: Build and Publish Multi-Arch Image to Docker Hub
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -35,13 +32,14 @@ jobs:
 
       - name: Determine and sync package version
         id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
         run: |
           VERSION=""
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
 
-          if [ -n "${{ inputs.version }}" ]; then
-            INPUT_VER="${{ inputs.version }}"
-            VERSION="${INPUT_VER#v}"
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="${INPUT_VERSION#v}"
           else
             LATEST_TAG=$(git tag -l "v*" --sort=-v:refname | head -n 1)
             if [ -n "$LATEST_TAG" ]; then
@@ -49,11 +47,17 @@ jobs:
             fi
           fi
 
-          if [ -z "$VERSION" ]; then
+          if [ -n "$VERSION" ]; then
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid semver version: $VERSION"
+              exit 1
+            fi
+            npm version "$VERSION" --no-git-tag-version --allow-same-version
+          else
             VERSION=$(node -p "require('./package.json').version")
           fi
 
-          npm version "${VERSION}-bunny.${SHORT_SHA}" --no-git-tag-version --allow-same-version
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -65,7 +69,7 @@ jobs:
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME || 'bibica' }}
-          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+          password: ${{ secrets.DOCKERHUB_TOKEN || secrets.DOCKER_TOKEN || secrets.DOCKERHUB_PASSWORD }}
 
       - name: Build and push Multi-Arch Docker image
         uses: docker/build-push-action@v6
@@ -74,6 +78,9 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: bibica/obexdns:bunny
+          tags: |
+            bibica/obexdns:latest
+            bibica/obexdns:${{ steps.meta.outputs.version }}
+            bibica/obexdns:v${{ steps.meta.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
