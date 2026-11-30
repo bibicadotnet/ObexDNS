@@ -4,40 +4,40 @@
  */
 
 export interface WindowsSetupOptions {
-  origin: string;
-  /** Profile / access point key. Omitted = default profile (DoH at /dns-query, DoT at dot.<domain>). */
-  key?: string;
-  dotDomain?: string;
-  packageUrl?: string;
+    origin: string;
+    /** Profile / access point key. Omitted = default profile (DoH at /dns-query, DoT at dot.<domain>). */
+    key?: string;
+    dotDomain?: string;
+    packageUrl?: string;
 }
 
 export function generateWindowsSetupScript(options: WindowsSetupOptions): string {
-  const cleanOrigin = (options.origin || '').replace(/\/+$/, '');
-  let hostname = 'obexdns';
-  try {
-    hostname = new URL(cleanOrigin).hostname;
-  } catch {
-    hostname = cleanOrigin.replace(/^https?:\/\//, '').split('/')[0].split(':')[0] || 'obexdns';
-  }
+    const cleanOrigin = (options.origin || '').replace(/\/+$/, '');
+    let hostname = 'obexdns';
+    try {
+        hostname = new URL(cleanOrigin).hostname;
+    } catch {
+        hostname = cleanOrigin.replace(/^https?:\/\//, '').split('/')[0].split(':')[0] || 'obexdns';
+    }
 
-  // Derive hostSlug from hostname (e.g. "user.bibica.net" -> "user-bibica-net")
-  const hostSlug = hostname.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'obexdns';
+    // Derive hostSlug from hostname (e.g. "user.bibica.net" -> "user-bibica-net")
+    const hostSlug = hostname.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'obexdns';
 
-  const defaultToolsUrl = 'https://github.com/bibicadotnet/ObexDNS/releases/download/windows-tools-setup/windows-tools-setup.zip';
-  const packageUrl = options.packageUrl && options.packageUrl.trim() ? options.packageUrl.trim() : defaultToolsUrl;
+    const defaultToolsUrl = 'https://github.com/bibicadotnet/ObexDNS/releases/download/windows-tools-setup/windows-tools-setup.zip';
+    const packageUrl = options.packageUrl && options.packageUrl.trim() ? options.packageUrl.trim() : defaultToolsUrl;
 
-  // No key: use the server's default profile (DoH canonical /dns-query, DoT on dot.<domain>).
-  const key = (options.key || '').trim();
-  const dohUpstream = key ? `${cleanOrigin}/${key}` : `${cleanOrigin}/dns-query`;
-  const cleanDotDomain = (options.dotDomain || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
-  const dotPrefix = key ? `${key}.` : (cleanDotDomain.startsWith('dot.') ? '' : 'dot.');
-  const dotUpstreamLine = cleanDotDomain ? `  - tls://${dotPrefix}${cleanDotDomain}` : '';
-  // The only two values an install really changes in config.yaml
-  const upstreamLines = [`  - ${dohUpstream}`, dotUpstreamLine].filter(Boolean).join('\n');
+    // No key: use the server's default profile (DoH canonical /dns-query, DoT on dot.<domain>).
+    const key = (options.key || '').trim();
+    const dohUpstream = key ? `${cleanOrigin}/${key}` : `${cleanOrigin}/dns-query`;
+    const cleanDotDomain = (options.dotDomain || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
+    const dotPrefix = key ? `${key}.` : (cleanDotDomain.startsWith('dot.') ? '' : 'dot.');
+    const dotUpstreamLine = cleanDotDomain ? `  - tls://${dotPrefix}${cleanDotDomain}` : '';
+    // The only two values an install really changes in config.yaml
+    const upstreamLines = [`  - ${dohUpstream}`, dotUpstreamLine].filter(Boolean).join('\n');
 
-  const reElevateUrl = key ? `${cleanOrigin}/setup.ps1?key=${encodeURIComponent(key)}` : `${cleanOrigin}/setup.ps1`;
+    const reElevateUrl = key ? `${cleanOrigin}/setup.ps1?key=${encodeURIComponent(key)}` : `${cleanOrigin}/setup.ps1`;
 
-  return `# ${hostname} DoH/DoT + Zapret DPI bypass - Auto Installer
+    return `# ${hostname} DoH/DoT + Zapret DPI bypass - Auto Installer
 if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(544)) {
     Start-Process powershell.exe '-NoProfile -ExecutionPolicy Bypass -Command "irm \\"${reElevateUrl}\\" | iex"' -Verb RunAs
     exit

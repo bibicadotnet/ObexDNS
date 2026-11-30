@@ -70,6 +70,11 @@ export function formatProfileLabel(profileName?: string, accessPointName?: strin
   return cleanP || cleanAp || '';
 }
 
+/** Strip characters that are illegal in XML 1.0 (the plist library throws on them). */
+function sanitize(value: string): string {
+  return value.replace(/[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '');
+}
+
 /**
  * Generates an Apple Configuration Profile (.mobileconfig) using plist 5.0.0.
  *
@@ -141,7 +146,7 @@ export function generateMobileConfig(
         DNSSettings: {
           DNSProtocol: 'HTTPS',
           ServerHTTPVersion: 3,
-          ServerURL: dohUrl,
+          ServerURL: sanitize(dohUrl),
         },
         OnDemandRules: [
           {
@@ -156,19 +161,19 @@ export function generateMobileConfig(
             Action: 'Disconnect',
           },
         ],
-        PayloadDescription: payloadDescription,
-        PayloadDisplayName: dohPayloadName,
+        PayloadDescription: sanitize(payloadDescription),
+        PayloadDisplayName: sanitize(dohPayloadName),
         PayloadIdentifier: `com.apple.dnsSettings.managed.${payloadUUID}`,
-        PayloadName: dohPayloadName,
+        PayloadName: sanitize(dohPayloadName),
         PayloadType: 'com.apple.dnsSettings.managed',
         PayloadUUID: payloadUUID,
         PayloadVersion: 1,
       },
     ],
-    PayloadDescription: description,
-    PayloadDisplayName: displayName,
-    PayloadIdentifier: `com.dnsworker.profile.${key || 'default'}`,
-    PayloadName: displayName,
+    PayloadDescription: sanitize(description),
+    PayloadDisplayName: sanitize(displayName),
+    PayloadIdentifier: `com.dnsworker.profile.${sanitize(key || 'default')}`,
+    PayloadName: sanitize(displayName),
     PayloadRemovalDisallowed: false,
     // macOS 26 (Tahoe) refuses to install DNS profiles without an explicit scope
     // ("The VPN service could not be created"). Ignored by iOS/iPadOS/tvOS.
