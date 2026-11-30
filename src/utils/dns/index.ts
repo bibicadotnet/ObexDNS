@@ -4,7 +4,8 @@ export {
   getQTypeName,
   parseDNSQuery,
   parseDNSQueryFromRaw,
-  parseDNSAnswer
+  parseDNSAnswer,
+  isFailureReply
 } from "./decoder";
 export {
   buildDNSQuery,
@@ -13,6 +14,7 @@ export {
   createServFail
 } from "./encoder";
 export { encodeRData } from "./rdata";
+export { ageRecordTtls } from "./ttl";
 export {
   injectEcsIntoQuery,
   stripEcsFromQuery,

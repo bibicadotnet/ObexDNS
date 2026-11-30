@@ -28,6 +28,9 @@ import { initGeoIp } from './geoip';
 
 export * from './cli';
 
+/** Longest wait for the servers to stop at shutdown before pending data is flushed anyway. */
+const SERVER_STOP_TIMEOUT_MS = 3000;
+
 async function bootstrap(): Promise<void> {
   checkNodeVersion();
   const cliArgs = await parseCli();
@@ -311,11 +314,16 @@ async function bootstrap(): Promise<void> {
     clearInterval(cronTimer);
     geoIp?.stop();
 
-    await Promise.all([
-      udpServer?.stop(),
-      dotServer?.stop(),
-      httpServer.stop(),
-      httpsServer?.stop()
+    // A connection that will not close must never keep the pending logs from being written
+    // (Docker kills the process 10 s after SIGTERM).
+    await Promise.race([
+      Promise.all([
+        udpServer?.stop(),
+        dotServer?.stop(),
+        httpServer.stop(),
+        httpsServer?.stop()
+      ]),
+      new Promise((resolve) => setTimeout(resolve, SERVER_STOP_TIMEOUT_MS))
     ]);
 
     try {

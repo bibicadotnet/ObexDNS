@@ -66,6 +66,16 @@ export function decodeName(
 }
 
 /**
+ * True for a reply that reports a temporary problem (any RCODE other than NOERROR / NXDOMAIN, such as
+ * SERVFAIL or REFUSED) or is truncated. Such a reply is passed on to the client but never cached.
+ */
+export function isFailureReply(raw: Uint8Array): boolean {
+  if (raw.length < 12) return false;
+  const rcode = raw[3] & 0x0f;
+  return (raw[2] & 0x02) !== 0 || (rcode !== 0 && rcode !== 3);
+}
+
+/**
  * Maps a numeric DNS query type code to its string representation.
  *
  * @param type - The numeric DNS query type code.

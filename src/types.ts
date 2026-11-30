@@ -351,6 +351,10 @@ export interface Context {
   noLog?: boolean;
   /** Generation tracker to invalidate in-flight resolutions when profile config is mutated. */
   profileGeneration?: number;
+  /** A local redirect rule covers this name (for another record type): its answer must not be rewritten for ECH. */
+  hasLocalRedirect?: boolean;
+  /** A lookup made on the way to another answer (redirect target): its result is not put into the DNS cache. */
+  internalLookup?: boolean;
 }
 
 export interface AccessPoint {

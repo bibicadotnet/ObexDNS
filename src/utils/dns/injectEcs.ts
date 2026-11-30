@@ -153,7 +153,7 @@ interface QueryScan {
 }
 
 /** Returns the offset just after a (possibly compressed) name, or -1 if out of bounds/invalid. */
-function skipName(raw: Uint8Array, offset: number): number {
+export function skipName(raw: Uint8Array, offset: number): number {
   for (;;) {
     if (offset >= raw.length) return -1;
     const len = raw[offset];
@@ -165,7 +165,7 @@ function skipName(raw: Uint8Array, offset: number): number {
 }
 
 /** Returns the offset just after a resource record, or -1 if truncated. */
-function skipRR(raw: Uint8Array, offset: number): number {
+export function skipRR(raw: Uint8Array, offset: number): number {
   const afterName = skipName(raw, offset);
   if (afterName === -1 || afterName + 10 > raw.length) return -1;
   const rdLength = (raw[afterName + 8] << 8) | raw[afterName + 9];

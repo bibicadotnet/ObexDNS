@@ -96,7 +96,8 @@ export async function processBestEffortEch(
     // (ERR_ECH_FALLBACK_CERTIFICATE_INVALID). Such queries use standard resolution below.
 
     // 3. Best-Effort ECH Rewrite for Cloudflare-fronted domains
-    if (isEchActive) {
+    // Skipped for names with a local redirect rule: the rewrite looks up and publishes the real addresses.
+    if (isEchActive && !context.hasLocalRedirect) {
       await ensureCloudflareIpRangesLoaded(context.env.DB);
       const existingIpv4s: string[] = [];
       const existingIpv6s: string[] = [];

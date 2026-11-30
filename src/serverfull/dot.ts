@@ -5,9 +5,10 @@
 
 import fs from 'node:fs';
 import tls from 'node:tls';
+import type { Socket } from 'node:net';
 import { Buffer } from 'node:buffer';
 import { Env, Context, ExecutionContext } from '../types';
-import { parseDNSQueryFromRaw } from '../utils/dns';
+import { createServFail, parseDNSQueryFromRaw } from '../utils/dns';
 import { pipeline } from '../pipeline';
 import { recordActiveConnection, touchProfileAndUserActivity } from '../utils/activeDns';
 import { resolveProfileByKey, resolveDefaultProfile } from '../api/doh';
@@ -28,9 +29,18 @@ export interface DotServerOptions {
   env: Env;
 }
 
+/** Queries of one connection resolved at the same time; reading pauses while this many are waiting. */
+const MAX_DOT_INFLIGHT = 100;
+/** Longest wait for clients to close their connection at shutdown before it is cut. */
+const DOT_STOP_GRACE_MS = 1000;
+
 export class DotDnsServer {
   private server: tls.Server | null = null;
   private isRunning: boolean = false;
+  /** Every accepted TCP connection, including those still in the TLS handshake. */
+  private rawSockets = new Set<Socket>();
+  /** Established DoT connections. */
+  private tlsSockets = new Set<tls.TLSSocket>();
 
   constructor(private options: DotServerOptions) {}
 
@@ -99,6 +109,10 @@ export class DotDnsServer {
         this.server = tls.createServer(tlsOptions, (socket: tls.TLSSocket) => {
           this.handleConnection(socket);
         });
+        this.server.on('connection', (raw: Socket) => {
+          this.rawSockets.add(raw);
+          raw.once('close', () => this.rawSockets.delete(raw));
+        });
         attachGuard(this.server);
         enableCertAutoReload(this.server, tlsCertPath, tlsKeyPath, 'DoT');
 
@@ -137,6 +151,9 @@ export class DotDnsServer {
   }
 
   private handleConnection(socket: tls.TLSSocket): void {
+    this.tlsSockets.add(socket);
+    socket.once('close', () => this.tlsSockets.delete(socket));
+
     // Disable Nagle's algorithm (RFC 7858) and enable TCP keepalive
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 60000);
@@ -184,14 +201,13 @@ export class DotDnsServer {
     });
 
     const MAX_DOT_BUFFER = 65537; // 2-byte length prefix + 65535 max DNS packet (RFC 7858)
-    socket.on('data', async (chunk: Buffer) => {
-      if (buffer.length + chunk.length > MAX_DOT_BUFFER) {
-        socket.destroy();
-        return;
-      }
-      buffer = Buffer.concat([buffer, chunk]);
+    let inFlight = 0;
+    let paused = false;
 
-      while (buffer.length >= 2) {
+    // Pipelined queries are resolved concurrently (RFC 7766 §6.2.1.1), so a slow one does not hold back the
+    // others. Replies may leave in a different order; clients match them by message ID.
+    const dispatch = () => {
+      while (!socket.destroyed && inFlight < MAX_DOT_INFLIGHT && buffer.length >= 2) {
         const msgLen = buffer.readUInt16BE(0);
         if (buffer.length < 2 + msgLen) {
           // Incomplete message frame, wait for more data
@@ -206,9 +222,39 @@ export class DotDnsServer {
           return;
         }
 
-        await this.processQuery(socket, msgPayload, remoteIp, candidateKey);
+        inFlight++;
+        this.processQuery(socket, msgPayload, remoteIp, candidateKey)
+          .catch((err) => console.error('[DoT] Query processing exception:', err))
+          .finally(() => {
+            inFlight--;
+            dispatch();
+          });
       }
+      if (socket.destroyed) return;
+      const full = inFlight >= MAX_DOT_INFLIGHT;
+      if (full === paused) return;
+      paused = full;
+      if (full) socket.pause();
+      else socket.resume();
+    };
+
+    socket.on('data', (chunk: Buffer) => {
+      if (buffer.length + chunk.length > MAX_DOT_BUFFER) {
+        socket.destroy();
+        return;
+      }
+      buffer = Buffer.concat([buffer, chunk]);
+      dispatch();
     });
+  }
+
+  /** Writes one length-prefixed DNS message, unless the connection is already gone. */
+  private sendMessage(socket: tls.TLSSocket, message: Uint8Array): void {
+    if (socket.destroyed || !socket.writable) return;
+    const frame = Buffer.allocUnsafe(2 + message.length);
+    frame.writeUInt16BE(message.length, 0);
+    frame.set(message, 2);
+    socket.write(frame);
   }
 
   private async processQuery(
@@ -269,42 +315,39 @@ export class DotDnsServer {
       const result = await pipeline.process(request, query, context);
       void recordActiveConnection(env, remoteIp, profile.id, query.name, 'dot');
       void touchProfileAndUserActivity(env, profile.id);
-      if (!result || !result.answer || result.answer.length === 0) return;
-
-      if (!socket.destroyed && socket.writable) {
-        const answer = result.answer;
-        const responseBuf = Buffer.allocUnsafe(2 + answer.length);
-        responseBuf.writeUInt16BE(answer.length, 0);
-        responseBuf.set(answer, 2);
-        socket.write(responseBuf);
-      }
+      // Always reply: without an answer the client would wait until its own timeout.
+      const answer = result?.answer;
+      this.sendMessage(socket, answer && answer.length >= 12 ? answer : createServFail(query.raw));
     } catch (err) {
       console.error('[DoT] Query processing exception:', err);
+      let answer: Uint8Array | null = null;
       try {
         const failOpenUpstream = this.options.env.FAIL_OPEN_UPSTREAM || DEFAULT_FAIL_OPEN_UPSTREAM;
         const endpoint = resolveUpstreamEndpoint(failOpenUpstream);
-        const transportRes = await fetchFromUpstream(endpoint, rawMsg);
-        if (!socket.destroyed && socket.writable) {
-          const answer = transportRes.answer;
-          const responseBuf = Buffer.allocUnsafe(2 + answer.length);
-          responseBuf.writeUInt16BE(answer.length, 0);
-          responseBuf.set(answer, 2);
-          socket.write(responseBuf);
-        }
+        answer = (await fetchFromUpstream(endpoint, rawMsg)).answer;
       } catch (fallbackErr) {
         console.error('[DoT] Fail-open upstream fallback failed:', fallbackErr);
       }
+      this.sendMessage(socket, answer && answer.length >= 12 ? answer : createServFail(rawMsg));
     }
   }
 
   stop(): Promise<void> {
     return new Promise((resolve) => {
       if (this.server && this.isRunning) {
+        // close() only stops listening, then waits for every connection to end. DoT clients keep theirs open,
+        // so close them here and cut whatever is left after a short grace period.
+        const force = setTimeout(() => {
+          for (const socket of this.tlsSockets) socket.destroy();
+          for (const socket of this.rawSockets) socket.destroy();
+        }, DOT_STOP_GRACE_MS);
         this.server.close(() => {
+          clearTimeout(force);
           this.isRunning = false;
           console.log('[DoT] Service stopped.');
           resolve();
         });
+        for (const socket of this.tlsSockets) socket.end();
       } else {
         resolve();
       }

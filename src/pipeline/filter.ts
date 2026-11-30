@@ -70,6 +70,8 @@ export const pipelineFilter = {
         const result = await pipelineResolver.block(request, query, context, settings, "REDIRECT", `Rule: ${redirectRule.pattern}`, val, respType);
         return result;
       }
+      // The rule has no value for this record type (e.g. HTTPS): resolve normally, but remember the redirect.
+      context.hasLocalRedirect = true;
     }
 
     // 1.3 本地黑名单

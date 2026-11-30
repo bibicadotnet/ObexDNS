@@ -19,6 +19,7 @@ import {
   loadRanges, loadUpdatedAtSec, runSync, sourcesSignature
 } from './sync';
 import { readGuardConfig } from './types';
+import { createThrottledWarn } from '../../utils/throttledWarn';
 
 export { readGuardConfig } from './types';
 export type { GuardConfig, GuardEntry } from './types';
@@ -33,6 +34,7 @@ let logWindowStart = 0;
 let logInWindow = 0;
 let logSuppressed = 0;
 const MAX_DRY_RUN_LOGS_PER_SEC = 50;
+const warnRateLimit = createThrottledWarn('[Guard]');
 
 function logWouldBlock(ip: string | undefined, reason: string): void {
   const now = Date.now();
@@ -237,6 +239,7 @@ export function checkRequestHit(remoteAddress: string | undefined): boolean {
     return true;
   }
   entry.penaltyUntil = now + penaltyMs;
+  warnRateLimit(`Request rate limit exceeded by ${remoteAddress}: closing its connection (penalty ${cfg.penaltyTimeSec}s).`);
   return false;
 }
 

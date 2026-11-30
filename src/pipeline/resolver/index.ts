@@ -1,5 +1,5 @@
 import { Context, DNSQuery, ProfileSettings, ResolutionResult } from "../../types";
-import { parseDNSAnswer, stripEcsFromResponse } from "../../utils/dns";
+import { isFailureReply, parseDNSAnswer, stripEcsFromResponse } from "../../utils/dns";
 import { isSafeUrl } from "../../utils/validator";
 import {
   fetchFromUpstream,
@@ -78,6 +78,10 @@ export const pipelineResolver = {
     try {
       endpoint = resolveUpstreamEndpoint(rawUpstreamUrl);
       const transportRes = await fetchFromUpstream(endpoint, queryRaw);
+      // Shorter than a DNS header: an upstream failure, not an answer to pass on or cache.
+      if (transportRes.answer.length < 12) {
+        throw new Error("Upstream returned an invalid DNS message");
+      }
       // Never hand upstream-added/echoed ECS to clients or to the cache.
       const upstreamAnswer = stripEcsFromResponse(transportRes.answer);
 
@@ -120,7 +124,8 @@ export const pipelineResolver = {
 
       return {
         answer,
-        ttl: minTTL,
+        // 0 = the client (and any HTTP cache in between) must not keep a failure reply.
+        ttl: isFailureReply(answer) ? 0 : minTTL,
         action,
         reason: effectiveReason,
         latency: Date.now() - context.startTime,

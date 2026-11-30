@@ -98,10 +98,12 @@ export async function handleBlockOrRedirect(
           type: query.type,
           raw: targetQueryRaw
         };
+        // Not cached under the target's own name: that entry would answer later queries for the target
+        // before its own rules are checked.
         const upstreamRes = await recursiveResolver(
           request,
           targetQuery,
-          context,
+          { ...context, internalLookup: true },
           settings,
           "PASS"
         );
@@ -164,17 +166,15 @@ export async function handleBlockOrRedirect(
     } else if (mode === "NODATA") {
       answer = buildResponse(query.raw, query.type, "", 3600, 0);
       displayAnswer = "NODATA";
-    } else if (mode === "CUSTOM_IP") {
-      const customIp =
-        query.type === "AAAA"
-          ? settings.custom_block_ipv6 || "::"
-          : settings.custom_block_ipv4 || "0.0.0.0";
-      answer = buildResponse(query.raw, query.type, customIp);
-      displayAnswer = customIp;
     } else {
-      const nullIp = query.type === "AAAA" ? "::" : "0.0.0.0";
-      answer = buildResponse(query.raw, query.type, nullIp);
-      displayAnswer = nullIp;
+      // NULL_IP / CUSTOM_IP: only A and AAAA queries have an address to give. Every other type (HTTPS, MX,
+      // TXT, ...) gets NODATA: an IP address is not valid record data for them.
+      const custom = mode === "CUSTOM_IP";
+      let blockIp = "";
+      if (query.type === "A") blockIp = (custom && settings.custom_block_ipv4) || "0.0.0.0";
+      else if (query.type === "AAAA") blockIp = (custom && settings.custom_block_ipv6) || "::";
+      answer = buildResponse(query.raw, query.type, blockIp);
+      displayAnswer = blockIp || "NODATA";
     }
   }
 
@@ -207,6 +207,9 @@ export async function handleBlockOrRedirect(
       action,
       reason,
       expiresAt: nowMs + cacheTtl * 1000,
+      // The rule's own records keep their TTL on cache hits: the whole static answer, or the CNAME in
+      // front of the target's records (those count down).
+      fixedTtlRecords: leadingSyntheticCname ? 1 : Infinity,
       countHits: !context.noLog && isLogPolicyEnabled(settings, action),
       destCountryCode: null,
       destCountry: null

@@ -10,10 +10,34 @@ import { Env, ExecutionContext } from '../../types';
 import { extractClientIp } from './clientIp';
 import { envNumber } from '../../utils/envNumber';
 import { checkRequestHit } from '../guard';
+import { createThrottledWarn } from '../../utils/throttledWarn';
+import { ACCESS_KEY_REGEX } from '../../utils/validator';
 
 /** RFC 8484: a DoH POST body is one DNS message, at most 65535 bytes. */
 const MAX_DOH_BODY_BYTES = 65535;
 const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+/** The client reset the request, or its connection ended, while the body was still being read. */
+class RequestAbortedError extends Error {
+  constructor(readonly receivedBytes: number, readonly reason?: Error) {
+    super('request aborted');
+  }
+}
+
+const warnAborted = createThrottledWarn('[HTTP]');
+
+/** Request path for the console: no query string, and profile keys / ids are not written in full. */
+export function describePath(url: string | undefined): string {
+  const path = (url || '/').split('?')[0];
+  const parts = path.split('/').filter(Boolean);
+  if (parts.length === 0) return '/';
+  if (parts.length === 1) {
+    return ACCESS_KEY_REGEX.test(parts[0]) ? `/${parts[0].slice(0, 3)}***` : `/${parts[0].slice(0, 40)}`;
+  }
+  const keep = parts[0] === 'api' ? 2 : 1;
+  const head = parts.slice(0, keep).map((part) => part.slice(0, 40)).join('/');
+  return parts.length > keep ? `/${head}/...` : `/${head}`;
+}
 
 /**
  * Reads the request body, giving up as soon as it exceeds `maxBytes`.
@@ -41,7 +65,7 @@ function readBodyWithLimit(req: http.IncomingMessage, maxBytes: number): Promise
       chunks.push(buf);
     };
     const onEnd = () => { cleanup(); resolve(Buffer.concat(chunks, total)); };
-    const onError = (err?: Error) => { cleanup(); reject(err ?? new Error('request aborted')); };
+    const onError = (err?: Error) => { cleanup(); reject(new RequestAbortedError(total, err)); };
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('error', onError);
@@ -85,6 +109,10 @@ export function createHttpRequestHandler(
       return;
     }
 
+    const startedAt = Date.now();
+    // Read now: the address may be unavailable once the connection is gone.
+    let clientIp: string | undefined = req.socket.remoteAddress;
+
     try {
       const forwardedProto = (req.headers['x-forwarded-proto'] as string | undefined)?.toLowerCase();
       const proto = forwardedProto || defaultProto;
@@ -122,7 +150,7 @@ export function createHttpRequestHandler(
       headers.set('X-Http-Version', req.httpVersion);
 
       // Populate remote client IP (supports direct connections, Cloudflare, Caddy, Nginx)
-      const clientIp = extractClientIp(headers, req.socket.remoteAddress, env.TRUSTED_PROXIES);
+      clientIp = extractClientIp(headers, req.socket.remoteAddress, env.TRUSTED_PROXIES);
       headers.set('CF-Connecting-IP', clientIp);
 
       // Populate fallback geolocation coordinates for serverfull environments without Cloudflare edge proxy
@@ -225,7 +253,24 @@ export function createHttpRequestHandler(
       }
       res.end();
     } catch (err: any) {
-      console.error(`[${defaultProto.toUpperCase()} Server] Request processing failed:`, err);
+      const what = `${req.method} ${describePath(req.url)} HTTP/${req.httpVersion}`;
+      if (err instanceof RequestAbortedError) {
+        // Not a server fault, and only this request is affected: one line with what is known about it.
+        const declared = req.headers['content-length'];
+        warnAborted(
+          `Request aborted while its body was being read: ip=${clientIp ?? 'unknown'} ${what} (${defaultProto}), ` +
+          `received ${err.receivedBytes}${declared ? ` of ${declared}` : ''} bytes after ${Date.now() - startedAt} ms` +
+          `${err.reason?.message ? `, cause: ${err.reason.message}` : ''}`
+        );
+        try {
+          if (!res.headersSent && !res.writableEnded) {
+            res.statusCode = 400;
+            res.end();
+          }
+        } catch { /* the connection is already gone */ }
+        return;
+      }
+      console.error(`[${defaultProto.toUpperCase()} Server] Request processing failed (${what}):`, err);
       if (!res.headersSent) {
         res.statusCode = 500;
         res.setHeader('Content-Type', 'application/json');

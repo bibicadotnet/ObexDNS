@@ -1,5 +1,5 @@
 import { Context, Env, ExecutionContext } from '../types';
-import { parseDNSQuery, createServFail } from '../utils/dns';
+import { parseDNSQuery, createServFail, isFailureReply } from '../utils/dns';
 import { pipeline } from '../pipeline';
 import { ProfileModel, ProfileWithFilter } from '../models/profile';
 import { cacheUtils } from '../utils/cache';
@@ -277,7 +277,7 @@ export async function handleDoHRequest(
       if (rawBytes && rawBytes.length > 0) {
         const endpoint = resolveUpstreamEndpoint(failOpenUpstream);
         const transportRes = await fetchFromUpstream(endpoint, rawBytes);
-        return formatDohResponse(transportRes.answer, rawBytes, 60);
+        return formatDohResponse(transportRes.answer, rawBytes, isFailureReply(transportRes.answer) ? 0 : 60);
       }
 
       // If wire query bytes couldn't be decoded and upstream is HTTP(S), proxy request directly

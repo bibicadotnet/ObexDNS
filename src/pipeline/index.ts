@@ -1,6 +1,6 @@
 import { Context, DNSQuery, ProfileSettings, ResolutionResult } from "../types";
 import { DEFAULT_FAIL_OPEN_UPSTREAM } from "../constants/presets";
-import { buildResponse } from "../utils/dns";
+import { ageRecordTtls, buildResponse } from "../utils/dns";
 import { dnsCache, pipelineCache, getProfileGeneration } from "./cache";
 import { pipelineConfig } from "./config";
 import { pipelineResolver, ecsCacheScope } from "./resolver";
@@ -54,6 +54,12 @@ export const pipeline = {
         response[1] = query.raw[1];
       }
 
+      // Record TTLs count down by the time spent in the cache, so clients never keep an answer
+      // longer than the upstream allowed.
+      const remaining = Math.ceil((cached.expiresAt - Date.now()) / 1000);
+      const elapsed = Math.max(0, (cached.ttl ?? remaining) - remaining);
+      const smallestTtl = ageRecordTtls(response, elapsed, cached.fixedTtlRecords);
+
       const latency = Date.now() - context.startTime;
 
       // Cache hits write no log row, but they are real queries: count them in RAM and let the
@@ -65,7 +71,8 @@ export const pipeline = {
       return {
         answer: response,
         // Capped like a miss (3600s): a long-lived cache entry must not leak into the reply's TTL.
-        ttl: Math.min(3600, Math.ceil((cached.expiresAt - Date.now()) / 1000)),
+        // Never above the counted-down record TTLs (DoH sends this value as Cache-Control max-age).
+        ttl: Math.min(3600, remaining, smallestTtl ?? remaining),
         action: cached.action,
         reason: cached.reason,
         latency,

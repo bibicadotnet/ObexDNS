@@ -1,5 +1,7 @@
 import { Context, DNSQuery, ProfileSettings, ResolutionResult } from "../../types";
 import { fetchGeoIP, resolveClientGeoCountry } from "../../utils/geoip";
+import { isFailureReply } from "../../utils/dns";
+import { createThrottledWarn } from "../../utils/throttledWarn";
 import { dnsCache, getProfileGeneration } from "../cache";
 import { enqueueLog, shouldLogQuery, isLogPolicyEnabled } from "../logBatcher";
 import { UpstreamHttpError, ParsedDNSAnswerRecord } from "./types";
@@ -43,7 +45,7 @@ export function recordSuccessAndCache(
   const isGenerationValid = context.profileGeneration === undefined || context.profileGeneration === currentGen;
 
   let cacheEntry: Record<string, any> | undefined;
-  if (answer.length > 0 && isGenerationValid) {
+  if (answer.length > 0 && isGenerationValid && !context.internalLookup && !isFailureReply(answer)) {
     // Answers resolved with a per-client ECS subnet are keyed by that subnet so they are
     // never served to clients in other networks.
     const baseKey = `${context.profileId}:${query.name}:${query.type}`;
@@ -122,6 +124,18 @@ export function recordSuccessAndCache(
       }
     })()
   );
+}
+
+const warnUpstream = createThrottledWarn("[Upstream]");
+
+/** Host and port of the upstream only: the path of a DoH URL often carries the account's token. */
+function upstreamHost(target: string | undefined): string {
+  if (!target) return "(unresolved upstream)";
+  try {
+    return new URL(target).host || "(unknown upstream)";
+  } catch {
+    return "(unknown upstream)";
+  }
 }
 
 /**
@@ -223,6 +237,11 @@ export function recordFailure(
 
   const effectiveDiagTarget = diagTarget || rawUpstreamUrl;
   const effectiveDiagMethod = diagMethod || "POST";
+
+  // Console trace for every profile, also those that never write query logs. No domain or client IP here.
+  warnUpstream(
+    `${effectiveDiagMethod} ${upstreamHost(diagTarget)} failed after ${failLatency} ms: ${status > 0 ? failReason : errorDetail}`
+  );
 
   return {
     answer: new Uint8Array(),
