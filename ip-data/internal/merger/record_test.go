@@ -195,11 +195,11 @@ func TestApplySchoolASNMatchIgnoresOtherOrganizations(t *testing.T) {
 	}
 }
 
-func TestNetipPrefixToIPNetHandlesIPv4AndIPv6(t *testing.T) {
+func TestNetipPrefixToIPNetIsIPv4Only(t *testing.T) {
 	tests := []struct {
 		name   string
 		prefix netip.Prefix
-		want   string
+		want   string // empty means the prefix must be rejected (nil)
 	}{
 		{
 			name:   "ipv4",
@@ -212,15 +212,21 @@ func TestNetipPrefixToIPNetHandlesIPv4AndIPv6(t *testing.T) {
 			want:   "192.0.2.0/24",
 		},
 		{
-			name:   "ipv6",
+			name:   "ipv6 rejected",
 			prefix: netip.MustParsePrefix("2001:db8:abcd::/48"),
-			want:   "2001:db8:abcd::/48",
+			want:   "",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			network := netipPrefixToIPNet(tt.prefix)
+			if tt.want == "" {
+				if network != nil {
+					t.Fatalf("network = %s, want nil", network)
+				}
+				return
+			}
 			if network == nil {
 				t.Fatal("network is nil")
 			}
