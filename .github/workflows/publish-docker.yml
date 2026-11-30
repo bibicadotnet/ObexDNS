@@ -4,6 +4,9 @@ permissions:
   contents: read
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       version:
@@ -30,14 +33,22 @@ jobs:
         with:
           node-version: 'lts/*'
 
-      - name: Determine and sync package version
+      - name: Determine version and tags
         id: meta
         env:
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
         run: |
-          VERSION=""
+          if [ "$EVENT_NAME" = "push" ]; then
+            {
+              echo "tags<<EOF"
+              echo "bibica/obexdns:latest"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
+          VERSION=""
           if [ -n "$INPUT_VERSION" ]; then
             VERSION="${INPUT_VERSION#v}"
           else
@@ -57,7 +68,12 @@ jobs:
             VERSION=$(node -p "require('./package.json').version")
           fi
 
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "bibica/obexdns:${VERSION}"
+            echo "bibica/obexdns:v${VERSION}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -78,9 +94,6 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            bibica/obexdns:latest
-            bibica/obexdns:${{ steps.meta.outputs.version }}
-            bibica/obexdns:v${{ steps.meta.outputs.version }}
+          tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
