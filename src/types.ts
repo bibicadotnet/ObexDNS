@@ -65,6 +65,7 @@ export interface Env {
   GUARD_GEO_SOURCES?: string;
   GUARD_SYNC_INTERVAL_HOURS?: string | number;
   GUARD_SYNC_RETRY_MINUTES?: string | number;
+  GUARD_SYNC_MAX_RETRIES?: string | number;
   GUARD_FETCH_TIMEOUT_MS?: string | number;
   GUARD_MIN_RANGES?: string | number;
   GUARD_MIN_RANGES_RATIO?: string | number;
@@ -81,6 +82,7 @@ export interface Env {
   GEOIP_ASN_URL?: string;
   GEOIP_SYNC_INTERVAL_HOURS?: string | number;
   GEOIP_SYNC_RETRY_MINUTES?: string | number;
+  GEOIP_SYNC_MAX_RETRIES?: string | number;
   GEOIP_FETCH_TIMEOUT_MS?: string | number;
   GEOIP_YIELD_CHUNK_KB?: string | number;
   GEOIP_YIELD_SLEEP_MS?: string | number;

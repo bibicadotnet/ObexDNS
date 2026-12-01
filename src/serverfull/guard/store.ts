@@ -26,6 +26,8 @@ export interface GuardState {
   allow: Uint32Array;
   /** Epoch ms. 0 = sync as soon as possible, Infinity = nothing to sync. */
   nextSyncAt: number;
+  /** Consecutive failed/partial syncs since the last success or cycle reset. */
+  retryCount: number;
   /** Countries whose saved list was built from different GUARD_GEO_SOURCES than the current config. */
   sourcesChanged: Set<string>;
 }
@@ -40,6 +42,7 @@ export const state: GuardState = {
   urlAllow: new Uint32Array(0),
   allow: new Uint32Array(0),
   nextSyncAt: 0,
+  retryCount: 0,
   sourcesChanged: new Set()
 };
 
@@ -54,6 +57,7 @@ export function resetState(): void {
   state.urlAllow = new Uint32Array(0);
   state.allow = new Uint32Array(0);
   state.nextSyncAt = 0;
+  state.retryCount = 0;
   state.sourcesChanged = new Set();
 }
 

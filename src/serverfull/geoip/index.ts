@@ -98,6 +98,7 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<boolean> | null = null;
+  let retryCount = 0;
   let lastLookupWarning = 0;
 
   const open = (db: Database): MmdbReader => {
@@ -244,9 +245,12 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
       } catch (err) {
         if (abort.signal.aborted) return false;
         ok = false;
+        const willRetrySoon = retryCount < config.syncMaxRetries;
         console.warn(
           `[GeoIP] ${db.source.name} update failed: ${errorText(err)}. ${db.reader ? 'Keeping the current database. ' : ''}` +
-            `Retrying in ${config.syncRetryMinutes} min.`
+            (willRetrySoon
+              ? `Retrying in ${config.syncRetryMinutes} min (${retryCount + 1}/${config.syncMaxRetries}).`
+              : `Max retries (${config.syncMaxRetries}) reached; next check in ${config.syncIntervalHours} h.`)
         );
         if (db.reader && Date.now() / 1000 - db.reader.metadata.buildEpoch > STALE_AFTER_DAYS * 86400) {
           console.warn(`[GeoIP] ${db.source.name} was built on ${buildDate(db.reader)}: MaxMind's licence requires data newer than ${STALE_AFTER_DAYS} days.`);
@@ -273,7 +277,18 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
       })
       .then((ok) => {
         running = null;
-        schedule(ok ? config.syncIntervalHours * 3600 * 1000 : config.syncRetryMinutes * 60 * 1000);
+        let delayMs: number;
+        if (ok) {
+          retryCount = 0;
+          delayMs = config.syncIntervalHours * 3600 * 1000;
+        } else if (retryCount < config.syncMaxRetries) {
+          retryCount++;
+          delayMs = config.syncRetryMinutes * 60 * 1000;
+        } else {
+          retryCount = 0;
+          delayMs = config.syncIntervalHours * 3600 * 1000;
+        }
+        schedule(delayMs);
         return ok;
       });
     return running;

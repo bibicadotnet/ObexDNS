@@ -40,6 +40,7 @@ export interface GuardConfig {
   geoSources: string[];
   syncIntervalHours: number;
   syncRetryMinutes: number;
+  syncMaxRetries: number;
   fetchTimeoutMs: number;
   minRanges: number;
   minRangesRatio: number;
@@ -106,6 +107,7 @@ export function readGuardConfig(env: Partial<Env> | Record<string, unknown>): Gu
     geoSources,
     syncIntervalHours: envNumber(e.GUARD_SYNC_INTERVAL_HOURS, 24, { min: 0.01 }),
     syncRetryMinutes: envNumber(e.GUARD_SYNC_RETRY_MINUTES, 30, { min: 1 }),
+    syncMaxRetries: envNumber(e.GUARD_SYNC_MAX_RETRIES, 3, { min: 0 }),
     fetchTimeoutMs: envNumber(e.GUARD_FETCH_TIMEOUT_MS, 5000, { min: 500 }),
     minRanges: envNumber(e.GUARD_MIN_RANGES, 100, { min: 0 }),
     minRangesRatio: envNumber(e.GUARD_MIN_RANGES_RATIO, 0.5, { min: 0, max: 1 }),

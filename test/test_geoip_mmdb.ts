@@ -371,6 +371,35 @@ async function run() {
   silent.closeAllConnections();
   silent.close();
 
+  // 11. GEOIP_SYNC_MAX_RETRIES caps short retries and falls back to syncIntervalHours
+  const retryEnv = {
+    ...env,
+    GEOIP_CITY_URL: `${base}/GeoLite2-City?suffix=tar.gz&status=429`,
+    GEOIP_SYNC_MAX_RETRIES: 2,
+    GEOIP_SYNC_RETRY_MINUTES: 30,
+    GEOIP_SYNC_INTERVAL_HOURS: 24
+  };
+  geo = initGeoIp(retryEnv, dbPath, testConfig(retryEnv));
+  assert.equal(geo.config.syncMaxRetries, 2);
+  const warns: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...a: unknown[]) => warns.push(a.join(' '));
+  try {
+    assert.equal(await geo.update(), false);
+    assert.equal(await geo.update(), false);
+    assert.equal(await geo.update(), false);
+    assert.equal(await geo.update(), false);
+  } finally {
+    console.warn = origWarn;
+  }
+  const cityWarns = warns.filter((w) => w.includes('GeoLite2-City update failed'));
+  assert.ok(cityWarns[0].includes('Retrying in 30 min (1/2).'), cityWarns[0]);
+  assert.ok(cityWarns[1].includes('Retrying in 30 min (2/2).'), cityWarns[1]);
+  assert.ok(cityWarns[2].includes('Max retries (2) reached; next check in 24 h.'), cityWarns[2]);
+  assert.ok(cityWarns[3].includes('Retrying in 30 min (1/2).'), cityWarns[3]);
+  await geo.dispose();
+  console.log('  max retries ok');
+
   api.close();
   storage.close();
   fs.rmSync(tmp, { recursive: true, force: true });

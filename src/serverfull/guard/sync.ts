@@ -194,7 +194,19 @@ export async function runSync(env: Env): Promise<void> {
       state.nextSyncAt = Infinity;
       return;
     }
-    const delay = failures.length === 0 ? cfg.syncIntervalHours * 3600 * 1000 : cfg.syncRetryMinutes * 60 * 1000;
+    const nextDelay = (ok: boolean): number => {
+      if (ok) {
+        state.retryCount = 0;
+        return cfg.syncIntervalHours * 3600 * 1000;
+      }
+      if (state.retryCount < cfg.syncMaxRetries) {
+        state.retryCount++;
+        return cfg.syncRetryMinutes * 60 * 1000;
+      }
+      state.retryCount = 0;
+      return cfg.syncIntervalHours * 3600 * 1000;
+    };
+    const delay = nextDelay(failures.length === 0);
     state.nextSyncAt = Date.now() + delay;
 
     // One closing line with what is actually in use now.
@@ -209,7 +221,12 @@ export async function runSync(env: Env): Promise<void> {
   } catch (err) {
     console.error('[Guard] Sync crashed:', err);
     const cfg = state.cfg;
-    if (cfg) state.nextSyncAt = Date.now() + cfg.syncRetryMinutes * 60 * 1000;
+    if (cfg) {
+      const delay = state.retryCount < cfg.syncMaxRetries
+        ? (state.retryCount++, cfg.syncRetryMinutes * 60 * 1000)
+        : (state.retryCount = 0, cfg.syncIntervalHours * 3600 * 1000);
+      state.nextSyncAt = Date.now() + delay;
+    }
   } finally {
     isSyncing = false;
   }

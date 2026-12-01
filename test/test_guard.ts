@@ -788,6 +788,42 @@ async function main(): Promise<void> {
     assert.ok(syncStall2 < 60, `sync of 4 x 40k lines: longest stall ${syncStall2.toFixed(1)} ms`);
   }
 
+  // ── 23. GUARD_SYNC_MAX_RETRIES ───────────────────────────────────────────
+  {
+    const nowSec = Math.floor(realNow() / 1000);
+    const db = new FakeD1();
+    prefill(db, 'VN', ranges24(300), nowSec - 60);
+    const envR = await fresh(db, {
+      ENABLE_ALLOW_COUNTRIES: 'true',
+      ALLOW_COUNTRIES: 'VN',
+      GUARD_SYNC_RETRY_MINUTES: '30',
+      GUARD_SYNC_INTERVAL_HOURS: '24',
+      GUARD_SYNC_MAX_RETRIES: '2'
+    });
+    assert.strictEqual(state.cfg!.syncMaxRetries, 2);
+
+    mockFetch(() => 'fail');
+    await runSync(envR);
+    assert.strictEqual(state.retryCount, 1);
+    assert.ok(getNextSyncAt() - realNow() <= 31 * 60_000, '1st failure retries in 30m');
+
+    await runSync(envR);
+    assert.strictEqual(state.retryCount, 2);
+    assert.ok(getNextSyncAt() - realNow() <= 31 * 60_000, '2nd failure retries in 30m');
+
+    await runSync(envR);
+    assert.strictEqual(state.retryCount, 0, 'retryCount resets after hitting maxRetries');
+    assert.ok(getNextSyncAt() - realNow() >= 23 * 3600_000, '3rd failure falls back to 24h interval');
+
+    // A failure followed by a success resets retryCount back to 0
+    await runSync(envR);
+    assert.strictEqual(state.retryCount, 1);
+    mockFetch(() => ({ body: toText(ranges24(300)) }));
+    await runSync(envR);
+    assert.strictEqual(state.retryCount, 0);
+    assert.ok(getNextSyncAt() - realNow() >= 23 * 3600_000);
+  }
+
   resetGuardForTests();
   loud();
   console.log('test_guard: all assertions passed');

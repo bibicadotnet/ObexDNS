@@ -30,6 +30,7 @@ export interface GeoIpConfig {
   databases: GeoIpDbSource[];
   syncIntervalHours: number;
   syncRetryMinutes: number;
+  syncMaxRetries: number;
   /** Longest silence (ms) tolerated while downloading. */
   fetchTimeoutMs: number;
   /** Bytes handled between two pauses while downloading and unpacking. */
@@ -66,6 +67,7 @@ export function readGeoIpConfig(env: Partial<Env> | Record<string, unknown>, dbP
     ],
     syncIntervalHours: envNumber(e.GEOIP_SYNC_INTERVAL_HOURS, 24, { min: 0.01, max: 500 }),
     syncRetryMinutes: envNumber(e.GEOIP_SYNC_RETRY_MINUTES, 30, { min: 1, max: 10080 }),
+    syncMaxRetries: envNumber(e.GEOIP_SYNC_MAX_RETRIES, 3, { min: 0, max: 100 }),
     fetchTimeoutMs: envNumber(e.GEOIP_FETCH_TIMEOUT_MS, 30000, { min: 500, max: 600000 }),
     yieldChunkKb: envNumber(e.GEOIP_YIELD_CHUNK_KB, 256, { min: 16, max: 8192 }),
     yieldSleepMs: envNumber(e.GEOIP_YIELD_SLEEP_MS, 10, { min: 0, max: 1000 })
