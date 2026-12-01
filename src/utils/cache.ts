@@ -1,5 +1,28 @@
 let currentWorkerOrigin = "https://obex-dns.internal";
 
+/**
+ * In-memory mirror of the rate-limit counters. It is updated synchronously, so a burst of parallel requests cannot
+ * all read the same cached count before any of them writes it back.
+ */
+const rateCounters = new Map<string, { count: number; reset: number }>();
+const MAX_RATE_COUNTERS = 5000;
+
+function hitRateCounter(key: string, limit: number, windowSec: number): boolean {
+  const now = Math.floor(Date.now() / 1000);
+  const current = rateCounters.get(key);
+  if (!current || now > current.reset) {
+    if (rateCounters.size >= MAX_RATE_COUNTERS) {
+      const oldest = rateCounters.keys().next().value;
+      if (oldest !== undefined) rateCounters.delete(oldest);
+    }
+    rateCounters.set(key, { count: 1, reset: now + windowSec });
+    return false;
+  }
+  if (current.count >= limit) return true;
+  current.count += 1;
+  return false;
+}
+
 export const cacheUtils = {
   /**
    * Updates the canonical origin using the incoming request URL.
@@ -51,6 +74,7 @@ export const cacheUtils = {
 
   async delete(cache: Cache | null | undefined, key: string): Promise<boolean> {
     if (!cache) return false;
+    rateCounters.delete(key);
     const url = this.generateCacheUrl(key);
     return cache.delete(url);
   },
@@ -61,6 +85,8 @@ export const cacheUtils = {
   async isRateLimited(cache: Cache | null | undefined, key: string, limit: number, windowSec: number): Promise<boolean> {
     if (!cache) return false;
     const cacheKey = `ratelimit:${key}`;
+    // Decided before the first await; the cached counter below is what other isolates / instances see.
+    if (hitRateCounter(cacheKey, limit, windowSec)) return true;
     const current = await this.get<{ count: number, reset: number }>(cache, cacheKey);
     
     const now = Math.floor(Date.now() / 1000);

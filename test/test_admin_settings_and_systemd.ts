@@ -76,7 +76,7 @@ async function runTests(): Promise<void> {
     const dummyCtx: any = { waitUntil: () => {} };
 
     // A. PATCH with valid keys and malicious injected keys
-    const patchPayload = {
+    const patchPayload: Record<string, string> = {
       turnstile_site_key: '0x4AAAAAAAValidSiteKey',
       turnstile_enabled_signup: 'true',
       registration_enabled: 'false',
@@ -84,6 +84,18 @@ async function runTests(): Promise<void> {
       cron_last_cleanup_timestamp: '9999999999',
       arbitrary_injected_setting: 'malicious_value'
     };
+
+    // Enabling Turnstile while no secret key exists is refused, and nothing is saved
+    const rejected = await handleAdminRequest(new Request('http://localhost/api/admin/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patchPayload)
+    }), mockEnv, dummyUser, ['', 'admin', 'settings'], dummyCtx);
+    assert.strictEqual(rejected.status, 400, 'PATCH without a Turnstile secret must be refused');
+    assert.strictEqual(await rejected.text(), 'turnstile_secret_required');
+    assert.strictEqual(store.size, 0, 'A refused PATCH must not save anything');
+
+    patchPayload.turnstile_secret_key = '0x4AAAAAAAValidSecretKey';
 
     const req = new Request('http://localhost/api/admin/settings', {
       method: 'PATCH',

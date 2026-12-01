@@ -37,11 +37,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, missingConfig, publishBackup } from './s3-client.mjs';
+import { listBackups, loadConfig, missingConfig, publishBackup, uploadFile } from './s3-client.mjs';
 
 export const EXIT_BUSY = 75;
 const STATUS_FILE = '.backup_status.json';
 const LOCK_FILE = 'obexdns_backup.lock';
+/** Written by entrypoint.sh when the container started without restoring its database from the bucket. */
+export const HOLD_FILE = '.backup_hold';
 
 // ─── Pacing Stream ──────────────────────────────────────────────────────────
 
@@ -211,7 +213,8 @@ export const EXCLUDE_TOP = [
   'config/.env.bak', //     env-sync's copy of the previous config/.env: only useful on this host
   'backups', //             local backup copies (BACKUP_KEEP_LOCAL): never back up backups
   'geoip', //               MaxMind databases: downloaded again on the new host
-  '.backup_status.json' //  job status for the admin UI: describes THIS host's last run
+  '.backup_status.json', // job status for the admin UI: describes THIS host's last run
+  HOLD_FILE //              backup hold: describes THIS host's start
 ];
 
 /** Name patterns excluded at any depth: lock files and temporary / partial files. */
@@ -509,6 +512,23 @@ export async function runBackup(opts = {}) {
     if (upload) {
       setPhase('upload');
       log('[Backup] [4/4] Uploading to S3/R2...');
+      // A database that was not restored from this bucket must not replace the backups already in it: the new
+      // archive is still uploaded under its own name, but `latest` is left alone and nothing is pruned.
+      const holdFile = path.join(dataDir, HOLD_FILE);
+      if (fs.existsSync(holdFile)) {
+        if ((await listBackups(cfg)).length > 0) {
+          const holdId = fs.readFileSync(holdFile, 'utf-8').split('\n')[0].trim();
+          await uploadFile(cfg, archive, name, { onLog: log });
+          throw new Error(
+            `Uploaded ${name}, but 'latest' was NOT updated and nothing was pruned: this database was not restored from the bucket at startup. ` +
+            'To get the old data back, start with an empty /data (set DB_INIT_URL=<backup file name> to pick a specific one). ' +
+            `To keep the current database instead, set BACKUP_ACCEPT_CURRENT_DB=${holdId} and restart.`
+          );
+        }
+        // The bucket holds no backup yet, so there is nothing to protect. Lifted before publishing: an upload that
+        // fails half way must not leave this database blocked by its own first backup.
+        fs.rmSync(holdFile, { force: true });
+      }
       await publishBackup(cfg, archive, name, `latest.${codec.ext}`, cfg.keepDays, { onLog: log });
     } else {
       log('[Backup] [4/4] No S3 bucket configured; skipping upload.');

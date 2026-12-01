@@ -11,6 +11,7 @@ import { verifyTurnstile } from "./utils";
 import { getAuthLimits, PENALTY_LIMIT } from "./authLimits";
 import { generateWebAuthnChallenge, verifyAuthenticationResponse } from "../../lib/webauthn";
 import { verifyTOTPWithStep, findMatchingRecoveryKey } from "../../lib/totp";
+import { consumeTotpStep, runOneAtATime } from "../../lib/authGuard";
 import { StoredRecoveryKey } from "../../models/user";
 
 interface RecoveryState {
@@ -33,6 +34,22 @@ interface ResetState {
  * 3. POST /api/auth/forgot-password/reset  — consume resetToken, set new password, revoke sessions
  */
 export async function handleForgotPasswordRequest(request: Request, env: Env): Promise<Response> {
+  // One request at a time per recovery / reset token, so the 3-attempt limit also holds for parallel requests.
+  const path = new URL(request.url).pathname;
+  const tokenField = path === '/api/auth/forgot-password/verify' ? 'recoveryToken'
+    : path === '/api/auth/forgot-password/reset' ? 'resetToken'
+    : null;
+  if (tokenField && request.method === 'POST') {
+    const body = await request.clone().json().catch(() => null) as Record<string, unknown> | null;
+    if (!body || typeof body !== 'object') {
+      return new Response("Invalid JSON payload", { status: 400 });
+    }
+    return runOneAtATime(`${tokenField}:${String(body[tokenField])}`, () => handleForgotPasswordSteps(request, env));
+  }
+  return handleForgotPasswordSteps(request, env);
+}
+
+async function handleForgotPasswordSteps(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
   const userModel = new UserModel(env.DB, env);
@@ -235,15 +252,10 @@ export async function handleForgotPasswordRequest(request: Request, env: Env): P
       }
 
       // Anti-replay protection: prevent reusing the same TOTP time-step
-      if (totpResult.timeStep !== undefined) {
-        const stepKey = `totp_step:${user.id}:${totpResult.timeStep}`;
-        const replayed = await cacheUtils.get(cache, stepKey);
-        if (replayed) {
-          state.failedAttempts++;
-          await cacheUtils.set(cache, cacheKey, state, 300);
-          return new Response("TOTP code already used, please wait for next code", { status: 400 });
-        }
-        await cacheUtils.set(cache, stepKey, true, 180);
+      if (totpResult.timeStep !== undefined && !(await consumeTotpStep(cache, user.id, totpResult.timeStep))) {
+        state.failedAttempts++;
+        await cacheUtils.set(cache, cacheKey, state, 300);
+        return new Response("TOTP code already used, please wait for next code", { status: 400 });
       }
 
       await activityLog.record(user.id, 'totp_verify_success', clientIp, userAgent, { flow: 'forgot_password' });

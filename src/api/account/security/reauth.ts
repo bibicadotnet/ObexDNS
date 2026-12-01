@@ -1,6 +1,7 @@
 import { Env } from "../../../types";
 import { verifyPassword } from "../../../utils/crypto";
-import { verifyTOTP, findMatchingRecoveryKey } from "../../../lib/totp";
+import { verifyTOTPWithStep, findMatchingRecoveryKey } from "../../../lib/totp";
+import { consumeTotpStep } from "../../../lib/authGuard";
 import { PasskeyModel } from "../../../models/passkey";
 import { verifyAuthenticationResponse } from "../../../lib/webauthn";
 import { cacheUtils } from "../../../utils/cache";
@@ -81,9 +82,13 @@ export async function verifyUserReauth(
     if (!dbUser.totp_enabled || !dbUser.totp_secret) {
       return { success: false, error: "TOTP is not enabled", reason: "totp_not_enabled" };
     }
-    const valid = await verifyTOTP(dbUser.totp_secret, payload.totpTokenHash, payload.totpSalt);
-    if (!valid) {
+    const totp = await verifyTOTPWithStep(dbUser.totp_secret, payload.totpTokenHash, payload.totpSalt);
+    if (!totp.valid) {
       return { success: false, error: "Invalid TOTP code", reason: "invalid_totp" };
+    }
+    const cache = typeof caches !== "undefined" ? (caches as any).default : null;
+    if (totp.timeStep !== undefined && !(await consumeTotpStep(cache, dbUser.id, totp.timeStep))) {
+      return { success: false, error: "TOTP code already used, please wait for next code", reason: "totp_replayed" };
     }
     return { success: true, method: "totp" };
   }

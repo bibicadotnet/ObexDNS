@@ -95,13 +95,19 @@ want_san_set() {
 }
 
 # 4. Optional: One-time database & persistent data restore (only if DB is missing or empty)
+# Backup hold: while this file exists, the backup job never replaces 'latest' in a bucket that already holds
+# backups, so a database that was NOT restored from the bucket cannot overwrite the good one (see backup.mjs).
+HOLD_FILE="$DATA_DIR/.backup_hold"
 if [ ! -s "$DB_PATH" ]; then
+  # Written before anything else, removed only after a successful restore from S3. The first line is the hold ID.
+  printf '%s\nThe database was not restored from the S3 bucket at startup.\n' "$(date -u '+%Y%m%d%H%M%S')" > "$HOLD_FILE"
   DB_INIT_URL=$(get_env_val "DB_INIT_URL" "")
   BACKUP_BUCKET=$(get_env_val "BACKUP_S3_BUCKET" "")
   TMP_DOWNLOAD="${DB_PATH}.download.$$"
   EXTRACT_DIR="${DATA_DIR}/.restore_tmp.$$"
   rm -rf "$EXTRACT_DIR" "$TMP_DOWNLOAD"
   DOWNLOAD_OK=0
+  FROM_S3=0
 
   # Priority 1: Pull from private S3 / Cloudflare R2 if configured
   if [ -n "$BACKUP_BUCKET" ] && [ -f "/app/s3-client.mjs" ]; then
@@ -115,13 +121,22 @@ if [ ! -s "$DB_PATH" ]; then
 
     for S3_TARGET in $S3_TARGETS; do
       echo "[DB-Restore] S3 bucket configured ($BACKUP_BUCKET). Attempting private restore from '$S3_TARGET'..."
-      set +e
-      bun /app/s3-client.mjs download "$S3_TARGET" "$TMP_DOWNLOAD"
-      S3_DL_STATUS=$?
-      set -e
+      # A temporary S3 / network error is retried (after 3s, 6s, 12s); "not found" (44) is not.
+      for RETRY_DELAY in 3 6 12 0; do
+        set +e
+        bun /app/s3-client.mjs download "$S3_TARGET" "$TMP_DOWNLOAD"
+        S3_DL_STATUS=$?
+        set -e
+        if [ $S3_DL_STATUS -eq 0 ] || [ $S3_DL_STATUS -eq 44 ] || [ "$RETRY_DELAY" -eq 0 ]; then
+          break
+        fi
+        echo "[DB-Restore] Download of '$S3_TARGET' failed (exit code $S3_DL_STATUS); retrying in ${RETRY_DELAY}s..."
+        sleep "$RETRY_DELAY"
+      done
 
       if [ $S3_DL_STATUS -eq 0 ] && [ -s "$TMP_DOWNLOAD" ]; then
         DOWNLOAD_OK=1
+        FROM_S3=1
         break
       elif [ $S3_DL_STATUS -eq 44 ]; then
         echo "[DB-Restore] '$S3_TARGET' not found in S3 bucket."
@@ -240,6 +255,9 @@ if [ ! -s "$DB_PATH" ]; then
 
     rm -rf "$EXTRACT_DIR" "$TMP_DOWNLOAD"
     if [ "$IS_RESTORED" -eq 1 ]; then
+      if [ "$FROM_S3" -eq 1 ]; then
+        rm -f "$HOLD_FILE"
+      fi
       echo "[DB-Restore] Data initialization complete."
     else
       echo "[DB-Restore] Warning: Failed to extract a valid database. ObexDNS will create a fresh database."
@@ -247,6 +265,17 @@ if [ ! -s "$DB_PATH" ]; then
   fi
 else
   echo "[DB-Restore] Existing database detected at $DB_PATH. Skipping restore."
+  # The user explicitly keeps this database: let backups replace 'latest' again. The value must be the ID of the
+  # current hold (shown in the backup log), so a setting left over from an earlier time never lifts a new hold.
+  if [ -f "$HOLD_FILE" ]; then
+    HOLD_ID=$(head -n 1 "$HOLD_FILE" | tr -d '\r')
+    if [ -n "$HOLD_ID" ] && [ "$(get_env_val "BACKUP_ACCEPT_CURRENT_DB" "")" = "$HOLD_ID" ]; then
+      rm -f "$HOLD_FILE"
+      echo "[DB-Restore] BACKUP_ACCEPT_CURRENT_DB matches: backups will update 'latest' from this database."
+    else
+      echo "[DB-Restore] Backups will not replace 'latest' (database was not restored from the bucket). To keep this database, set BACKUP_ACCEPT_CURRENT_DB=$HOLD_ID and restart."
+    fi
+  fi
 fi
 
 # 4b. Bring config/.env up to date with this image: settings added since the file was created (or since the

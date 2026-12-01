@@ -288,6 +288,7 @@ async function main() {
   }
 
   console.log(">>> [PASS] block/redirect log dedupe");
+  process.exit(0); // pending background timers would otherwise keep the process alive
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

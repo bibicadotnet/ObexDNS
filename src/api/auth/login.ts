@@ -23,11 +23,23 @@ import { cacheUtils } from "../../utils/cache";
 import { verifyTurnstile } from "./utils";
 import { getAuthLimits, PENALTY_LIMIT } from "./authLimits";
 import { generateWebAuthnChallenge, verifyAuthenticationResponse } from "../../lib/webauthn";
+import { consumeTotpStep, runOneAtATime } from "../../lib/authGuard";
 
 /**
  * Handle prelogin and login requests
  */
 export async function handleLoginRequest(request: Request, env: Env): Promise<Response> {
+  // One verification at a time per pre-auth session, so the 3-attempt limit also holds for parallel requests.
+  const preauth = new URL(request.url).pathname === '/api/auth/login' && request.method === 'POST'
+    ? readPreauthCookie(request.headers.get("Cookie"))
+    : null;
+  if (preauth) {
+    return runOneAtATime(`login:${preauth}`, () => handleLoginSteps(request, env));
+  }
+  return handleLoginSteps(request, env);
+}
+
+async function handleLoginSteps(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const userModel = new UserModel(env.DB, env);
   const activityLog = new ActivityLogModel(env.DB);
@@ -297,13 +309,9 @@ export async function handleLoginRequest(request: Request, env: Env): Promise<Re
         }
 
         // Anti-Replay: Reject token if this time step has already been consumed for this user
-        if (totpResult.timeStep !== undefined) {
-          const replayKey = `totp_used:${userId}:${totpResult.timeStep}`;
-          if (await cacheUtils.get(cache, replayKey)) {
-            await activityLog.record(userId, 'totp_verify_fail', clientIp, userAgent, { reason: 'replay_blocked' });
-            return new Response("TOTP code has already been used. Please wait for the next 30-second code.", { status: 400 });
-          }
-          await cacheUtils.set(cache, replayKey, 1, 90);
+        if (totpResult.timeStep !== undefined && !(await consumeTotpStep(cache, userId, totpResult.timeStep))) {
+          await activityLog.record(userId, 'totp_verify_fail', clientIp, userAgent, { reason: 'replay_blocked' });
+          return new Response("TOTP code has already been used. Please wait for the next 30-second code.", { status: 400 });
         }
 
         isTotpSuccess = true;

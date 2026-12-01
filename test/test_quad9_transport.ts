@@ -109,9 +109,13 @@ async function runTests(): Promise<void> {
 
   // 7. Test HTTP 505 / error surfacing over HTTP/2 without silent DoT fallback
   console.log("\n[7] Testing direct error surfacing without silent DoT fallback when an upstream DoH returns HTTP 505...");
+  // A plain-text error body is kept as a snippet; an HTML page is never echoed back
+  let htmlBody = false;
   const server = http2.createServer((req, res) => {
-    res.writeHead(505, { "content-type": "text/html" });
-    res.end("<html><body>This server implements RFC 8484 and requires HTTP/2</body></html>");
+    res.writeHead(505, { "content-type": htmlBody ? "text/html" : "text/plain" });
+    res.end(htmlBody
+      ? "<html><body>internal page</body></html>"
+      : "This server implements RFC 8484 and requires HTTP/2");
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -130,6 +134,16 @@ async function runTests(): Promise<void> {
     assert.strictEqual(err.status, 505, "Must retain 505 status directly");
     assert.ok(err.responseBodySnippet.includes("RFC 8484"), "Must retain upstream response snippet");
     console.log(`    ✓ Handled HTTP 505 cleanly with expected UpstreamHttpError (no fallback): ${err.message}`);
+  }
+
+  htmlBody = true;
+  try {
+    await fetchFromUpstream(mockEndpoint, sampleQueryRaw);
+    assert.fail("Should have thrown UpstreamHttpError for the HTML error page");
+  } catch (err: any) {
+    assert.strictEqual(err.status, 505, "Must retain 505 status directly");
+    assert.strictEqual(err.responseBodySnippet, "", "HTML error pages must not be echoed in the snippet");
+    console.log("    ✓ HTML error body is not echoed");
   } finally {
     server.close();
   }

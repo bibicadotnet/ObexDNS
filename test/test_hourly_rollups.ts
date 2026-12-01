@@ -115,25 +115,29 @@ async function runTests() {
   assert.strictEqual(client100?.sub_key, "CN", "client geo_country must be CN");
   console.log("  PASS: Client IP metric preserved accurately");
 
-  // 6. Test analytics query models directly against hourly_rollups
-  const summary = await logModel.getSummary("test_prof", hourTs - 3600, hourTs + 7200);
+  // 6. Test analytics query models directly against hourly_rollups.
+  // Only windows of 24h or more are answered from rollups (shorter ones read the raw logs table, which these
+  // in-flight samples were never written to).
+  const since = hourTs - 86400;
+  const until = hourTs + 7200;
+  const summary = await logModel.getSummary("test_prof", since, until);
   assert.ok(summary.some(s => s.action === "PASS" && s.count >= 2), "getSummary must return rolled-up PASS count");
   assert.ok(summary.some(s => s.action === "BLOCK" && s.count >= 1), "getSummary must return rolled-up BLOCK count");
   console.log("  PASS: logModel.getSummary reads cleanly from hourly_rollups");
 
-  const topAllowed = await logModel.getTopAllowed("test_prof", hourTs - 3600, hourTs + 7200);
+  const topAllowed = await logModel.getTopAllowed("test_prof", since, until);
   assert.ok(topAllowed.some(d => d.domain === "github.com" && d.count >= 2), "getTopAllowed must return github.com");
   console.log("  PASS: logModel.getTopAllowed reads cleanly from hourly_rollups");
 
-  const topBlocked = await logModel.getTopBlocked("test_prof", hourTs - 3600, hourTs + 7200);
+  const topBlocked = await logModel.getTopBlocked("test_prof", since, until);
   assert.ok(topBlocked.some(d => d.domain === "ads.track.com" && d.count >= 1), "getTopBlocked must return ads.track.com");
   console.log("  PASS: logModel.getTopBlocked reads cleanly from hourly_rollups");
 
-  const clients = await logModel.getClients("test_prof", hourTs - 3600, hourTs + 7200);
+  const clients = await logModel.getClients("test_prof", since, until);
   assert.ok(clients.some(c => c.client_ip === "192.168.1.100" && c.count >= 2), "getClients must return 192.168.1.100");
   console.log("  PASS: logModel.getClients reads cleanly from hourly_rollups");
 
-  const destinations = await logModel.getDestinations("test_prof", hourTs - 3600, hourTs + 7200);
+  const destinations = await logModel.getDestinations("test_prof", since, until);
   assert.ok(destinations.some(d => d.country_code === "US" && d.count >= 2), "getDestinations must return US");
   assert.ok(destinations.some(d => d.country_code === "SG" && d.count >= 1), "getDestinations must return SG");
   console.log("  PASS: logModel.getDestinations reads cleanly from hourly_rollups");

@@ -21,7 +21,7 @@ async function runTests() {
             return createObj(args);
           },
           async all() {
-            if (query.includes("SELECT id, settings FROM profiles")) {
+            if (query.includes("FROM profiles p")) {
               return {
                 results: [
                   { id: "p1", settings: JSON.stringify({ log_retention_days: 7 }) },
@@ -65,7 +65,7 @@ async function runTests() {
     }
 
     const rollupDeletes = executedQueries.filter(q => q.query.includes("DELETE FROM hourly_rollups"));
-    assert.strictEqual(rollupDeletes.length, 12, "Should generate 4 metric type delete statements for each of the 3 profiles");
+    assert.strictEqual(rollupDeletes.length, 24, "Should generate 8 metric type delete statements (4 hourly + 4 cache-hit) for each of the 3 profiles");
     for (const stmt of rollupDeletes) {
       assert(stmt.query.includes("metric_type = ?"), "Must bind metric_type to enable composite primary key B-Tree range scan");
     }
@@ -159,12 +159,12 @@ async function runTests() {
     };
 
     const coreModel = new LogCoreModel(mockDb);
-    // Call cleanup without maxRows (defaults to 1000)
+    // Call cleanup without maxRows (defaults to the chunk size, 2500)
     const deleted = await coreModel.cleanup("p1", 1000000);
-    assert.strictEqual(passedBatchLimit, 1000, "Default batch limit in cleanup must be 1000");
+    assert.strictEqual(passedBatchLimit, 2500, "Default batch limit in cleanup must be 2500 (default chunk size)");
     assert.strictEqual(deleted, 500, "Should report deleted rows correctly");
 
-    console.log("  Passed: LogCoreModel.cleanup defaults to 1000 maxRows.");
+    console.log("  Passed: LogCoreModel.cleanup defaults to 2500 maxRows.");
   }
 
   // 4. Test LogRetentionModel.cleanupGlobal daily budget enforcement
@@ -179,6 +179,10 @@ async function runTests() {
     const mockSettingsModel: any = {
       async get(key: string) {
         return mockSettings[key] || null;
+      },
+      async set(key: string, value: string) {
+        mockSettings[key] = value;
+        return true;
       },
       async setMany(settings: Record<string, string>) {
         Object.assign(mockSettings, settings);
@@ -196,10 +200,13 @@ async function runTests() {
             return createObj(args);
           },
           async all() {
-            if (query.includes("SELECT id, settings FROM profiles")) {
+            if (query.includes("FROM profiles p")) {
               return { results: [{ id: "p1", settings: "{}" }] };
             }
             return { results: [] };
+          },
+          async first() {
+            return null;
           },
           async run() {
             return { meta: { changes: 0 } };
@@ -243,6 +250,10 @@ async function runTests() {
       async get(key: string) {
         return mockSettings[key] || null;
       },
+      async set(key: string, value: string) {
+        mockSettings[key] = value;
+        return true;
+      },
       async setMany(settings: Record<string, string>) {
         Object.assign(mockSettings, settings);
         return true;
@@ -259,7 +270,7 @@ async function runTests() {
             return createObj(args);
           },
           async all() {
-            if (query.includes("SELECT id, settings FROM profiles")) {
+            if (query.includes("FROM profiles p")) {
               return {
                 results: [
                   { id: "p1", settings: "{}" },
@@ -268,6 +279,9 @@ async function runTests() {
               };
             }
             return { results: [] };
+          },
+          async first() {
+            return null;
           },
           async run() {
             return { meta: { changes: 0 } };

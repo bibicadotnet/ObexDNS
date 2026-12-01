@@ -49,6 +49,7 @@ Clear-Host
 # ---- Shared code: used by the installer AND written out as uninstall.ps1 ----
 \$lib = {
     \$ErrorActionPreference = \$WarningPreference = 'SilentlyContinue'
+    \$slug   = '${hostSlug}'
     \$dir    = 'C:\\${hostSlug}-doh'
     \$svc    = '${hostSlug}-winws', '${hostSlug}-dnsproxy'
     \$backup = "\$dir\\dns-backup.txt"
@@ -144,8 +145,9 @@ public class LockKiller {
         if (!(Test-Path \$path)) { return }
         # 1. Close open File Explorer windows browsing the path
         try {
+            \$url = "file:///\$(\$path -replace '\\\\', '/')"
             (New-Object -ComObject Shell.Application).Windows() | ? {
-                \$_.LocationURL -and \$_.LocationURL -like "*\$(\$path -replace '\\', '/')*"
+                \$_.LocationURL -and (\$_.LocationURL -eq \$url -or \$_.LocationURL -like "\$url/*")
             } | % { \$_.Quit() }
         } catch {}
 
@@ -164,7 +166,7 @@ public class LockKiller {
 
         # 3. Kill processes whose command line references this exact path (never by bare file name, which could belong to other apps)
         Get-CimInstance Win32_Process -EA SilentlyContinue | ? {
-            \$_.CommandLine -and \$_.ProcessId -ne \$PID -and \$_.CommandLine -like "*\$path*"
+            \$_.CommandLine -and \$_.ProcessId -ne \$PID -and \$_.CommandLine -match ([regex]::Escape(\$path) + '(\\\\|"|\\s|\$)')
         } | % { Stop-Process -Id \$_.ProcessId -Force -EA SilentlyContinue }
     }
 
@@ -202,9 +204,9 @@ public class LockKiller {
         # Only processes that run from this install folder, never another dnsproxy/winws elsewhere on the machine
         \$procs = @(Get-Process dnsproxy, winws, nssm, goodbyedpi -EA SilentlyContinue | ? { \$_.Path -like "\$dir\\*" })
         \$procs | Stop-Process -Force -EA SilentlyContinue
-        Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" -EA SilentlyContinue | ? CommandLine -like '*${hostSlug}-startup.vbs*' | % { Stop-Process -Id \$_.ProcessId -Force -EA SilentlyContinue }
-        Remove-Item "\$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\${hostSlug}.lnk" -Force -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask ${hostSlug}-startup -Confirm:\$false -ErrorAction SilentlyContinue
+        Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" -EA SilentlyContinue | ? CommandLine -like "*\$slug-startup.vbs*" | % { Stop-Process -Id \$_.ProcessId -Force -EA SilentlyContinue }
+        Remove-Item "\$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\$slug.lnk" -Force -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask "\$slug-startup" -Confirm:\$false -ErrorAction SilentlyContinue
         if (\$procs) { \$procs | Wait-Process -Timeout 3 -EA SilentlyContinue }
         Unload-WinDivert
         for (\$i = 0; \$i -lt 3 -and (Test-Path \$dir); \$i++) {
@@ -275,20 +277,61 @@ foreach (\$c in @(\$dir) + \$others) {
     if (\$null -eq \$keep.Blacklist -and (Test-Path \$f2)) { \$keep.Blacklist = [IO.File]::ReadAllText(\$f2) }
 }
 
+# ---- Download the new package FIRST ----
+# Nothing has been changed yet: if this fails, the current install (and its settings) stays exactly as it is.
+\$zip = "\$env:TEMP\\${hostSlug}-tools.zip"
+
+# Returns nothing on success, otherwise the error text. Every file in the zip is read in memory to prove the download
+# is complete; nothing is written outside the zip, so antivirus rules for the install folder are not needed yet.
+function Get-PackageError {
+    try {
+        Invoke-WebRequest "${packageUrl}" -OutFile \$zip -UseBasicParsing -EA Stop
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -EA Stop
+        \$archive = [IO.Compression.ZipFile]::OpenRead(\$zip)
+        try {
+            \$names = @(\$archive.Entries | % { \$_.FullName -replace '\\\\', '/' -replace '^\\./', '' })
+            foreach (\$f in 'nssm.exe', 'dnsproxy/dnsproxy.exe', 'zapret/winws.exe') {
+                if (\$names -notcontains \$f) { return "the package does not contain \$f" }
+            }
+            foreach (\$e in \$archive.Entries) {
+                \$stream = \$e.Open()
+                try { \$stream.CopyTo([IO.Stream]::Null) } finally { \$stream.Dispose() }
+            }
+        } finally { \$archive.Dispose() }
+    } catch { "\$_" }
+}
+
+Say 'Downloading ${hostSlug} package...'
+\$dlErr = Get-PackageError
+if (\$dlErr) {
+    # A broken previous install leaves system DNS on a dead 127.0.0.1: borrow public DNS for one more try
+    \$onLocalDns = @(Get-Adapters | % {
+        \$s = (Get-DnsClientServerAddress -InterfaceIndex \$_.ifIndex -AddressFamily IPv4).ServerAddresses
+        if (\$s -contains '127.0.0.1') { @{ Index = \$_.ifIndex; Servers = \$s } }
+    })
+    if (\$onLocalDns) {
+        Say 'Download failed, retrying with public DNS...' Yellow
+        \$onLocalDns | % { Set-DnsClientServerAddress -InterfaceIndex \$_.Index -ServerAddresses '8.8.8.8', '1.1.1.1' }
+        Clear-DnsClientCache
+        \$dlErr = Get-PackageError
+        \$onLocalDns | % { Set-DnsClientServerAddress -InterfaceIndex \$_.Index -ServerAddresses \$_.Servers }
+        Clear-DnsClientCache
+    }
+}
+if (\$dlErr) { Fail "Failed to download package: \$dlErr\`nNothing was changed." }
+
 foreach (\$o in \$others) {
     Say "Found existing installation at \$o, uninstalling..." Yellow
-    # Its own uninstall.ps1 (what uninstall.bat runs, minus the final 'pause') restores DNS and removes everything
-    if (Test-Path "\$o\\uninstall.ps1") {
-        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "\$o\\uninstall.ps1"
+    # Cleaned up by this script's own code (restores DNS, removes services / startup entries / files).
+    # Nothing from that folder is executed: anyone with an account on this PC can create folders under C:\\.
+    & {
+        \$dir    = \$o
+        \$slug   = (Split-Path \$o -Leaf) -replace '-doh\$', ''
+        \$svc    = "\$slug-winws", "\$slug-dnsproxy"
+        \$backup = "\$dir\\dns-backup.txt"
+        Remove-Install
     }
-    # Fallback if uninstall.ps1 is missing or did not finish: remove its services / startup entries by name
-    \$slug = (Split-Path \$o -Leaf) -replace '-doh\$', ''
-    foreach (\$n in "\$slug-winws", "\$slug-dnsproxy") { sc.exe stop \$n | Out-Null; sc.exe delete \$n | Out-Null }
-    Unregister-ScheduledTask "\$slug-startup" -Confirm:\$false -ErrorAction SilentlyContinue
-    Remove-Item "\$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\$slug.lnk" -Force -ErrorAction SilentlyContinue
-    Purge-Directory \$o
 }
-if (\$others) { Unload-WinDivert }
 \$left = @(\$others | ? { Test-Path \$_ })
 if (\$left) {
     Say "Note: Some files in \$(\$left -join ', ') are locked (e.g. open log or driver) and will be removed on reboot. Services have been removed. Continuing installation..." Yellow
@@ -312,13 +355,10 @@ Get-Adapters | % {
     [pscustomobject]@{ Name = \$_.Name; InterfaceIndex = \$i; DNSv4 = \$d[0]; DNSv6 = \$d[1] }
 } | Export-Csv \$backup -NoTypeInformation -Encoding UTF8
 
-# ---- Download package ----
-Say 'Downloading ${hostSlug} package...'
-\$zip = "\$env:TEMP\\${hostSlug}-tools.zip"
-try {
-    Invoke-WebRequest "${packageUrl}" -OutFile \$zip -UseBasicParsing -EA Stop
-    Expand-Archive \$zip \$dir -Force -EA Stop
-} catch { Fail "Failed to download package: \$_" }
+# ---- Unpack the package ----
+# A failure is reported only after the user's settings have been written back below.
+\$unpackErr = \$null
+try { Expand-Archive \$zip \$dir -Force -EA Stop } catch { \$unpackErr = "\$_" }
 Remove-Item \$zip
 
 # ---- Config files ----
@@ -334,23 +374,37 @@ function Write-Config(\$f, \$c) {
     }
 }
 
-# A line belongs to an install if its host, turned into a slug, equals that install's slug or ends with -<slug>
-# (dns.bibica.net and x4a35.dns.bibica.net both belong to dns-bibica-net). Anything else is the user's own.
+# A line belongs to an install if its host, or a parent domain of it (cut at a dot), turns into that install's
+# slug: dns.bibica.net and x4a35.dns.bibica.net belong to dns-bibica-net, my-dns.bibica.net does not.
 function Test-Managed(\$v, \$slug) {
     \$h = ((\$v -replace '^[a-z]+://', '') -replace '[/:?#].*\$', '').ToLower()
-    \$s = \$h -replace '[^a-z0-9]+', '-'
-    \$s -eq \$slug.ToLower() -or \$s.EndsWith('-' + \$slug.ToLower())
+    \$labels = @(\$h -split '\\.')
+    for (\$i = 0; \$i -lt \$labels.Count; \$i++) {
+        if (((\$labels[\$i..(\$labels.Count - 1)] -join '.') -replace '[^a-z0-9]+', '-') -eq \$slug) { return \$true }
+    }
+    \$false
 }
 
 # Keep the user's whole config.yaml; only the https:// / tls:// upstream lines of the old install are replaced
 # by the new ones (put at the top of the list). Returns nothing when there is no "upstream:" list to edit.
 function Merge-Upstream(\$text, \$slug, \$new) {
+    \$lines = \$text -split '\\r?\\n'
+    # The new lines take the indentation of the user's own list items, otherwise the YAML breaks
+    \$indent = '  '; \$seen = \$false
+    foreach (\$l in \$lines) {
+        if (\$l -match '^upstream:\\s*(#.*)?\$') { \$seen = \$true; continue }
+        if (\$seen -and \$l -notmatch '^\\s*(#.*)?\$') {
+            if (\$l -match '^(\\s*)-(\\s|\$)') { \$indent = \$Matches[1] }
+            break
+        }
+    }
+    \$items = [string[]]@(\$new | % { \$indent + \$_.TrimStart() })
     \$out = New-Object 'Collections.Generic.List[string]'
     \$inUp = \$false; \$found = \$false
-    foreach (\$l in (\$text -split '\\r?\\n')) {
+    foreach (\$l in \$lines) {
         if (\$l -match '^upstream:\\s*(#.*)?\$') {
             \$inUp = \$true; \$found = \$true
-            \$out.Add(\$l); \$out.AddRange([string[]]\$new)
+            \$out.Add(\$l); \$out.AddRange(\$items)
             continue
         }
         if (\$inUp) {
@@ -409,6 +463,7 @@ if (\$null -ne \$keep.Blacklist) {
     \$bl = @(\$defaultBlacklist) + @(\$extra)
 }
 Write-Config "\$dir\\zapret\\blacklist.txt" \$bl
+if (\$unpackErr) { Fail "Failed to unpack the package: \$unpackErr\`nYour config.yaml and blacklist.txt are kept in \$dir. Run the installer again." }
 
 # ---- Helper scripts ----
 @'

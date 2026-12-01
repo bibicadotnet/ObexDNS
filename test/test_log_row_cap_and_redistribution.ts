@@ -199,7 +199,7 @@ async function main(): Promise<void> {
           bind: (...a: unknown[]) => mk(sql, a),
           async all() {
             queries.push({ sql, args });
-            return { results: sql.includes('SELECT id, settings FROM profiles') ? [{ id: 'p1', settings: '{}' }] : [] };
+            return { results: sql.includes('FROM profiles p') ? [{ id: 'p1', settings: '{}' }] : [] };
           },
           async first() {
             queries.push({ sql, args });
@@ -247,7 +247,7 @@ async function main(): Promise<void> {
       try {
         const d1Like = await runCron(false);
         assert(
-          d1Like.queries.some((q) => q.sql.includes('SELECT id, settings FROM profiles')),
+          d1Like.queries.some((q) => q.sql.includes('FROM profiles p')),
           'sanity: the cleanup phase ran'
         );
         assert.strictEqual(d1Like.lookup, undefined, 'D1-like DB (no reclaimSpace): no per-profile row-cap query');

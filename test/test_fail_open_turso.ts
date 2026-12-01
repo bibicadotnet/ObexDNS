@@ -121,6 +121,7 @@ async function runTests() {
   console.log("\n======================================================");
   console.log("   ALL TURSO BLOCKED READ FAIL-OPEN TESTS PASSED!     ");
   console.log("======================================================");
+  process.exit(0); // pooled upstream connections / background loads would otherwise keep the process alive
 }
 
 runTests().catch((err) => {
