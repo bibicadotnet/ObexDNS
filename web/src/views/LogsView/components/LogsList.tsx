@@ -7,6 +7,7 @@ import type {  LogEntry  } from "../types";
 import { DomainIcon } from "./DomainIcon";
 import { getFlagEmoji } from "../../../utils/getFlagEmoji";
 import { formatCountryName } from "../../../utils/formatCountryName";
+import { GeoFlagTag } from "../../../components/GeoFlagTag";
 import { parseLogDestGeo } from "../utils/destGeo";
 
 export interface LogsListProps {
@@ -115,9 +116,7 @@ export const LogsList: React.FC<LogsListProps> = ({
               )}
               {dest.isp && <span className="truncate max-w-44 opacity-80">· {dest.isp}</span>}
               {dest.flags.slice(0, 3).map((f) => (
-                <Tag key={f.key} minimal round intent={f.intent} className="text-[9px] px-1.5 py-0 min-h-0">
-                  {t(f.labelKey, f.defaultLabel)}
-                </Tag>
+                <GeoFlagTag key={f.key} flag={f} compact />
               ))}
             </div>
           )}

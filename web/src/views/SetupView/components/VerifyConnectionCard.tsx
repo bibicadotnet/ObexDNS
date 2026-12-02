@@ -1,18 +1,16 @@
 import React, { useState } from "react";
-import { Section, SectionCard, Spinner, PopoverNext, Tag } from "@blueprintjs/core";
-import { Activity, ShieldCheck, Server, Globe, MapPin, Eye, EyeOff, RotateCw } from "lucide-react";
+import { Section, SectionCard, Spinner, PopoverNext, Tag, Tooltip } from "@blueprintjs/core";
+import { Activity, ShieldCheck, Server, Globe, MapPin, Eye, EyeOff, RotateCw, Network, Info } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import clsx from "clsx";
 import type { ClientInfo } from "../types";
 import { useDeploymentMode } from "../../../hooks/useDeploymentMode";
 import { getFlagEmoji } from "../../../utils/getFlagEmoji";
 import { formatCountryName } from "../../../utils/formatCountryName";
-import {
-  CONFIDENCE_INTENT,
-  CONFIDENCE_LABEL_META,
-  extractGeoFlags,
-  normalizeConfidence,
-} from "../../../utils/geoFlags";
+import { extractGeoFlags } from "../../../utils/geoFlags";
+import { isDummyOrPlaceholderDomain } from "../../../services";
+import { GeoFlagTag } from "../../../components/GeoFlagTag";
+import { joinLocationParts } from "../../LogsView/utils/destGeo";
 
 export interface VerifyConnectionCardProps {
   isVerifying: boolean;
@@ -47,23 +45,51 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
   const clientFlags = clientInfo
     ? extractGeoFlags({ anycast: clientInfo.anycast, proxy: clientInfo.proxy })
     : [];
-  const clientConfidence = normalizeConfidence(clientInfo?.confidence);
   const clientOrg =
     clientInfo?.asOrganization && clientInfo.asOrganization !== "UNKNOWN"
       ? clientInfo.asOrganization
       : undefined;
-  const clientCountryDisplay =
-    clientInfo?.countryCode && clientInfo.countryCode !== "LAN" && clientInfo.countryCode !== "UNKNOWN"
-      ? formatCountryName(clientInfo.countryCode, i18n.language) || clientInfo.country
-      : clientInfo?.country;
+  const clientIspLine = clientInfo
+    ? [clientInfo.asn > 0 ? `AS${clientInfo.asn}` : "", clientOrg].filter(Boolean).join(" ")
+    : "";
+  const hasIpHoverDetails = Boolean(clientInfo?.asDomain || clientFlags.length > 0);
+
+  const rawCode = clientInfo?.countryCode?.toUpperCase().trim() || "";
+  const isLan = rawCode === "LAN" || rawCode === "LOCAL" || rawCode === "PRIVATE";
+  const isUnknownCode = !rawCode || rawCode === "UNKNOWN" || rawCode === "UN" || rawCode === "XX";
+  const clientCountryDisplay = isLan
+    ? t("setup.privateNetwork", "Private Network")
+    : rawCode === "ANYCAST" || clientInfo?.anycast
+      ? t("logs.anycastGlobalEdge", "Anycast / Global Edge")
+      : !isUnknownCode
+        ? formatCountryName(rawCode, i18n.language) || clientInfo?.country || rawCode
+        : clientInfo?.country && clientInfo.country !== "UNKNOWN"
+          ? clientInfo.country
+          : undefined;
+  const countryPrimaryText = clientCountryDisplay
+    ? `${rawCode || clientInfo?.anycast ? `${getFlagEmoji(rawCode || "ANYCAST")} ` : ""}${clientCountryDisplay}`
+    : t("setup.detecting");
+  const subLocationParts = clientInfo
+    ? joinLocationParts([
+        clientInfo.city && clientCountryDisplay && clientInfo.city.toLowerCase() === clientCountryDisplay.toLowerCase()
+          ? undefined
+          : clientInfo.city,
+        clientInfo.region && clientCountryDisplay && clientInfo.region.toLowerCase() === clientCountryDisplay.toLowerCase()
+          ? undefined
+          : clientInfo.region,
+      ])
+    : "";
+  const locationSecondaryLine =
+    subLocationParts ||
+    (clientInfo?.timezone && clientInfo.timezone !== "UNKNOWN" ? clientInfo.timezone : "");
+
+  const validDotDomain =
+    clientInfo?.dotDomain && !isDummyOrPlaceholderDomain(clientInfo.dotDomain)
+      ? clientInfo.dotDomain
+      : undefined;
 
   const edgeServerCardNode = (
-    <div
-      className={clsx(
-        "bg-white p-4 rounded-lg border border-gray-100 shadow-sm flex items-start gap-3 select-none h-full transition-all",
-        !isServerfull
-      )}
-    >
+    <div className="bg-white p-4 rounded-lg border border-gray-100 shadow-sm flex items-start gap-3 select-none h-full transition-all">
       <Server size={18} className="text-purple-500 mt-1 shrink-0" />
       <div className="min-w-0 flex-1">
         <div className="text-[10px] uppercase font-medium text-gray-500">
@@ -77,6 +103,11 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
             ? (edgeLocation || t("setup.detecting"))
             : (edgeLocation || traceInfo?.colo || t("setup.detecting"))}
         </div>
+        {(validDotDomain || (!isServerfull && traceInfo?.colo)) && (
+          <div className="text-xs text-gray-500 truncate mt-0.5 font-mono">
+            {!isServerfull && traceInfo?.colo ? `Colo: ${traceInfo.colo}` : validDotDomain}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -125,13 +156,18 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
 
           {clientInfo && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+              {/* Card 1: Egress IP */}
               <div className="bg-white p-4 rounded-lg border border-gray-100 shadow-sm flex items-start gap-3">
-                <Globe size={18} className="text-blue-500 mt-1" />
+                <Globe size={18} className="text-blue-500 mt-1 shrink-0" />
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="text-[10px] uppercase font-medium text-gray-500">{t("setup.egressIp")}</div>
-                    <button onClick={() => setShowIp(!showIp)} className="text-gray-400 hover:text-blue-500 transition-colors">
-                      {showIp ? <Eye size={16} /> : <EyeOff size={16} />}
+                    <button
+                      type="button"
+                      onClick={() => setShowIp(!showIp)}
+                      className="text-gray-400 hover:text-blue-500 transition-colors cursor-pointer"
+                    >
+                      {showIp ? <Eye size={15} /> : <EyeOff size={15} />}
                     </button>
                   </div>
                   <div className="font-mono font-semibold text-sm text-blue-600 truncate">
@@ -139,78 +175,81 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
                       {clientInfo.ip}
                     </span>
                   </div>
-                  {(clientInfo.asn > 0 || clientOrg || clientInfo.asDomain || clientFlags.length > 0) && (
-                    <div
-                      className={clsx(
-                        "mt-1.5 space-y-1 transition-[filter] duration-200",
-                        !showIp && "filter blur-[6px] select-none"
-                      )}
-                    >
-                      {(clientInfo.asn > 0 || clientOrg || clientInfo.asDomain) && (
-                        <div className="text-[11px] text-gray-500 flex flex-wrap items-center gap-1">
-                          {clientInfo.asn > 0 && <span className="font-mono">AS{clientInfo.asn}</span>}
-                          {clientOrg && <span className="truncate max-w-44" title={clientOrg}>{clientOrg}</span>}
-                          {clientInfo.asDomain && (
-                            <Tag minimal className="font-mono text-[10px]">
-                              {clientInfo.asDomain}
-                            </Tag>
-                          )}
-                        </div>
-                      )}
-                      {clientFlags.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {clientFlags.map((f) => (
-                            <Tag key={f.key} minimal round intent={f.intent} className="text-[10px]">
-                              {t(f.labelKey, f.defaultLabel)}
-                            </Tag>
-                          ))}
-                        </div>
+                  {clientIspLine && (
+                    <div className={clsx("mt-0.5 flex items-center gap-1.5 text-xs text-gray-500 transition-[filter] duration-200", !showIp && "filter blur-[6px] select-none")}>
+                      <span className="truncate" title={clientIspLine}>{clientIspLine}</span>
+                      {hasIpHoverDetails && showIp && (
+                        <Tooltip
+                          placement="bottom"
+                          interactionKind="hover"
+                          portalClassName="z-20000"
+                          content={
+                            <div className="p-1.5 space-y-1.5 max-w-64 text-xs">
+                              {clientIspLine && (
+                                <div className="flex items-center gap-1.5 font-medium">
+                                  <Network size={12} className="shrink-0 opacity-75" />
+                                  <span>{clientIspLine}</span>
+                                </div>
+                              )}
+                              {clientInfo.asDomain && (
+                                <Tag minimal className="font-mono text-[10px]">
+                                  {clientInfo.asDomain}
+                                </Tag>
+                              )}
+                              {clientFlags.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {clientFlags.map((f) => (
+                                    <GeoFlagTag key={f.key} flag={f} compact />
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          }
+                        >
+                          <span className="inline-flex items-center text-gray-400 hover:text-blue-500 cursor-help shrink-0">
+                            <Info size={13} />
+                          </span>
+                        </Tooltip>
                       )}
                     </div>
                   )}
                 </div>
               </div>
+
+              {/* Card 2: Current Location */}
               <div className="bg-white p-4 rounded-lg border border-gray-100 shadow-sm flex items-start gap-3">
-                <MapPin size={18} className="text-red-500 mt-1" />
+                <MapPin size={18} className="text-red-500 mt-1 shrink-0" />
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="text-[10px] uppercase font-medium text-gray-500">{t("setup.currentLocation")}</div>
-                    <button onClick={() => setShowLocation(!showLocation)} className="text-gray-400 hover:text-red-500 transition-colors">
-                      {showLocation ? <Eye size={16} /> : <EyeOff size={16} />}
+                    <button
+                      type="button"
+                      onClick={() => setShowLocation(!showLocation)}
+                      className="text-gray-400 hover:text-red-500 transition-colors cursor-pointer"
+                    >
+                      {showLocation ? <Eye size={15} /> : <EyeOff size={15} />}
                     </button>
                   </div>
                   <div className="font-semibold text-sm text-gray-900 truncate">
                     <span className={clsx("transition-[filter] duration-200 inline-block", !showLocation && "filter blur-[6px] select-none")}>
-                      {(() => {
-                        const parts = [clientInfo.city, clientInfo.region, clientCountryDisplay].filter(
-                          (p): p is string => Boolean(p && p !== "UNKNOWN" && p !== "Local" && p !== "LAN")
-                        );
-                        const flag = clientInfo.countryCode ? `${getFlagEmoji(clientInfo.countryCode)} ` : "";
-                        if (parts.length > 0) return `${flag}${parts.join(", ")}`;
-                        if (clientCountryDisplay && clientCountryDisplay !== "UNKNOWN") return `${flag}${clientCountryDisplay}`;
-                        return t("setup.detecting");
-                      })()}
+                      {countryPrimaryText}
                     </span>
                   </div>
-                  {((clientInfo.timezone && clientInfo.timezone !== "UNKNOWN") || clientConfidence) && (
+                  {locationSecondaryLine && (
                     <div
                       className={clsx(
-                        "mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500 transition-[filter] duration-200",
+                        "mt-0.5 text-xs text-gray-500 truncate transition-[filter] duration-200",
                         !showLocation && "filter blur-[6px] select-none"
                       )}
+                      title={locationSecondaryLine}
                     >
-                      {clientInfo.timezone && clientInfo.timezone !== "UNKNOWN" && (
-                        <span className="truncate">{clientInfo.timezone}</span>
-                      )}
-                      {clientConfidence && (
-                        <Tag minimal round intent={CONFIDENCE_INTENT[clientConfidence]} className="text-[10px]">
-                          {t(CONFIDENCE_LABEL_META[clientConfidence].key, CONFIDENCE_LABEL_META[clientConfidence].defaultLabel)}
-                        </Tag>
-                      )}
+                      {locationSecondaryLine}
                     </div>
                   )}
                 </div>
               </div>
+
+              {/* Card 3: Server Location / Edge Server */}
               {!isServerfull ? (
                 <PopoverNext
                   isOpen={isTraceOpen}

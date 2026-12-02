@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Section, HTMLTable, Tag } from "@blueprintjs/core";
-import { Globe, Lock } from "lucide-react";
+import { Globe, Lock, Network } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { getFlagEmoji } from "../../../utils/getFlagEmoji";
 import { formatCountryName } from "../../../utils/formatCountryName";
@@ -10,6 +10,8 @@ import {
   isPublicIpLiteral,
   type ApiGeoIpResponse,
 } from "../../../utils/geoFlags";
+import { GeoFlagTag } from "../../../components/GeoFlagTag";
+import { joinLocationParts } from "../../LogsView/utils/destGeo";
 import type { AnalyticsData } from "../types";
 
 export interface ClientActivitySectionProps {
@@ -34,23 +36,32 @@ const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clien
     ).slice(0, 10);
     if (missing.length === 0) return;
 
-    missing.forEach((ip) => attemptedIpsRef.current.add(ip));
     let cancelled = false;
-    Promise.all(
-      missing.map(async (ip) => {
-        const res = await fetchPublicIpGeo(ip);
-        return [ip, res] as const;
-      })
-    ).then((entries) => {
+    (async () => {
+      // Probe the first IP: only fan out for the rest when local MMDB answers (/api/geoip returns local: true).
+      const firstIp = missing[0];
+      attemptedIpsRef.current.add(firstIp);
+      const firstRes = await fetchPublicIpGeo(firstIp);
       if (cancelled) return;
       const updates: Record<string, ApiGeoIpResponse> = {};
-      for (const [ip, res] of entries) {
-        if (res) updates[ip] = res;
+      if (firstRes) updates[firstIp] = firstRes;
+
+      if (firstRes?.local && missing.length > 1) {
+        const rest = missing.slice(1);
+        rest.forEach((ip) => attemptedIpsRef.current.add(ip));
+        const restEntries = await Promise.all(
+          rest.map(async (ip) => [ip, await fetchPublicIpGeo(ip)] as const)
+        );
+        if (cancelled) return;
+        for (const [ip, res] of restEntries) {
+          if (res) updates[ip] = res;
+        }
       }
+
       if (Object.keys(updates).length > 0) {
         setFallbackGeoMap((prev) => ({ ...prev, ...updates }));
       }
-    });
+    })();
     return () => {
       cancelled = true;
     };
@@ -71,11 +82,9 @@ const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clien
           ? t("common.unknown", "Unknown")
           : formatCountryName(rawCode, i18n.language) || c.country || fb?.country || rawCode;
 
-    const city = c.city || fb?.city;
-    const region = c.region || fb?.region;
-    const locationParts = isLan || isAnycast
-      ? [countryName]
-      : [city, region !== city ? region : undefined, countryName].filter(Boolean);
+    const locationText = isLan || isAnycast
+      ? countryName
+      : joinLocationParts([c.city || fb?.city, c.region || fb?.region, countryName]);
 
     const isp = c.isp || fb?.connection?.org;
     const asDomain = c.as_domain || fb?.as_domain || fb?.connection?.domain;
@@ -88,21 +97,24 @@ const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clien
           <Tag minimal title={countryName}>
             {getFlagEmoji(rawCode)}
           </Tag>
-          <span className="text-xs font-medium text-gray-800">{locationParts.join(", ")}</span>
+          <span className="text-xs font-medium text-gray-800">{locationText}</span>
         </div>
         {(isp || asnCode || asDomain || flags.length > 0) && (
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500">
-            {isp && <span className="truncate max-w-52" title={c.as || isp}>{isp}</span>}
-            {asnCode && <span className="font-mono text-[10px] opacity-80">{asnCode}</span>}
+            {(isp || asnCode) && (
+              <span className="inline-flex items-center gap-1 min-w-0" title={c.as || isp}>
+                <Network size={11} className="shrink-0 opacity-70" />
+                {isp && <span className="truncate max-w-48">{isp}</span>}
+                {asnCode && <span className="font-mono text-[10px] opacity-80">{asnCode}</span>}
+              </span>
+            )}
             {asDomain && (
               <Tag minimal className="font-mono text-[10px]">
                 {asDomain}
               </Tag>
             )}
             {flags.map((f) => (
-              <Tag key={f.key} minimal round intent={f.intent} className="text-[10px]">
-                {t(f.labelKey, f.defaultLabel)}
-              </Tag>
+              <GeoFlagTag key={f.key} flag={f} compact />
             ))}
           </div>
         )}

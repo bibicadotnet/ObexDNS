@@ -90,17 +90,37 @@ function safeParseJson(jsonStr?: string | null): Record<string, any> | null {
   }
 }
 
+/** Deduplicates adjacent/equal location segments like `["Singapore", "Singapore"]` -> `["Singapore"]`. */
+export function joinLocationParts(parts: Array<string | undefined | null>): string {
+  const out: string[] = [];
+  for (const raw of parts) {
+    const p = raw?.trim();
+    if (!p || p === "UNKNOWN" || p === "Local" || p === "LAN") continue;
+    const lower = p.toLowerCase();
+    if (out.some((existing) => existing.toLowerCase() === lower)) continue;
+    out.push(p);
+  }
+  return out.join(", ");
+}
+
+const destGeoCache = new WeakMap<object, ParsedDestGeo | null>();
+
 /**
  * Extracts normalized destination geolocation, ASN, confidence, and proxy/network flags
  * from a log entry's materialized columns and `dest_geoip` JSON payload.
  */
 export function parseLogDestGeo(log: Partial<LogEntry> | null | undefined): ParsedDestGeo | null {
   if (!log) return null;
-  return buildParsedGeo(safeParseJson(log.dest_geoip), {
+  if (destGeoCache.has(log)) {
+    return destGeoCache.get(log) ?? null;
+  }
+  const parsed = buildParsedGeo(safeParseJson(log.dest_geoip), {
     countryCode: log.dest_country_code,
     country: log.dest_country,
     isp: log.dest_isp,
   });
+  destGeoCache.set(log, parsed);
+  return parsed;
 }
 
 /**

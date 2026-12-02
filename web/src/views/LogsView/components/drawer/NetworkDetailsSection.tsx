@@ -12,7 +12,13 @@ import {
   isPublicIpLiteral,
   type ApiGeoIpResponse,
 } from "../../../../utils/geoFlags";
-import { parseLogClientGeo, parseLogDestGeo, type ParsedDestGeo } from "../../utils/destGeo";
+import { GeoFlagTag } from "../../../../components/GeoFlagTag";
+import {
+  joinLocationParts,
+  parseLogClientGeo,
+  parseLogDestGeo,
+  type ParsedDestGeo,
+} from "../../utils/destGeo";
 
 export interface NetworkDetailsSectionProps {
   selectedLog: LogEntry;
@@ -88,9 +94,7 @@ const GeoDetailsCard: React.FC<{
           <ShieldAlert size={15} className="text-gray-500 mt-1 shrink-0" />
           <div className="flex flex-wrap gap-1.5">
             {geo.flags.map((f) => (
-              <Tag key={f.key} minimal round intent={f.intent} className="text-[11px]">
-                {t(f.labelKey, f.defaultLabel)}
-              </Tag>
+              <GeoFlagTag key={f.key} flag={f} />
             ))}
           </div>
         </div>
@@ -146,9 +150,8 @@ export const NetworkDetailsSection: React.FC<NetworkDetailsSectionProps> = ({
   );
   const clientLocationTitle = clientAnycastOnly
     ? t("logs.anycastGlobalEdge", "Anycast / Global Edge")
-    : [clientGeo?.city, clientGeo?.region, clientCountryTitle !== "Unknown" ? clientCountryTitle : undefined]
-        .filter(Boolean)
-        .join(", ") || undefined;
+    : joinLocationParts([clientGeo?.city, clientGeo?.region, clientCountryTitle !== "Unknown" ? clientCountryTitle : undefined]) ||
+      undefined;
   const hasRichClientDetails = Boolean(
     clientGeo &&
       (clientGeo.isp || clientGeo.org || clientGeo.as || clientGeo.city || clientGeo.flags.length > 0 || clientAnycastOnly)
@@ -163,7 +166,7 @@ export const NetworkDetailsSection: React.FC<NetworkDetailsSectionProps> = ({
 
   const locationTitle = isAnycastOnly
     ? t("logs.anycastGlobalEdge", "Anycast / Global Edge")
-    : [dest?.city, dest?.region, resolvedCountryName].filter(Boolean).join(", ") ||
+    : joinLocationParts([dest?.city, dest?.region, resolvedCountryName]) ||
       dest?.countryCode ||
       undefined;
 
