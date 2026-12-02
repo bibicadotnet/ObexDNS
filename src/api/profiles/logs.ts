@@ -10,6 +10,8 @@ import { analyticsCachePolicy } from "../../utils/analyticsCache";
 import { effectiveLogRetentionDays, resolveCustomRange, retentionThreshold, roleRetentionCap } from "../../utils/logRange";
 import { envNumber } from "../../utils/envNumber";
 import { checkRefreshCooldown, refreshCooldownResponse } from "../../utils/refreshCooldown";
+import { fetchGeoIP, isLocalGeoReady } from "../../utils/geoip";
+import { isPublicInternetIP } from "../../utils/validator";
 
 const jsonHeaders = { 'Content-Type': 'application/json' };
 
@@ -156,6 +158,20 @@ export async function handleProfileLogsAndAnalyticsRequest(
       const logDetail = await logModel.getLog(profileId, logId, timestamp);
       if (!logDetail) {
         return new Response("Log Not Found", { status: 404 });
+      }
+      if (
+        isLocalGeoReady() &&
+        logDetail.client_ip &&
+        logDetail.client_ip !== "[Encrypted]" &&
+        isPublicInternetIP(logDetail.client_ip)
+      ) {
+        const clientGeo = await fetchGeoIP(logDetail.client_ip).catch(() => null);
+        if (clientGeo) {
+          return new Response(
+            JSON.stringify({ ...logDetail, client_geoip: JSON.stringify(clientGeo) }),
+            { headers: { 'Content-Type': 'application/json' } }
+          );
+        }
       }
       return new Response(JSON.stringify(logDetail), { headers: { 'Content-Type': 'application/json' } });
     }

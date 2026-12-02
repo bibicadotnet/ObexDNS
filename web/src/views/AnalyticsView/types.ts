@@ -3,7 +3,20 @@ export interface AnalyticsData {
   trend: { timestamp: number; action: string; count: number }[];
   top_allowed: { domain: string; count: number }[];
   top_blocked: { domain: string; count: number }[];
-  clients: { client_ip: string; geo_country: string; count: number }[];
+  clients: {
+    client_ip: string;
+    geo_country: string;
+    count: number;
+    city?: string;
+    region?: string;
+    country?: string;
+    isp?: string;
+    as?: string;
+    as_domain?: string;
+    confidence?: "high" | "medium" | "low" | "none";
+    anycast?: boolean;
+    proxy?: Record<string, boolean>;
+  }[];
   destinations: { country_code: string; country: string; count: number }[];
   /** Set by the server: the numbers cover a whole-hour window instead of the requested one. */
   aligned?: boolean;

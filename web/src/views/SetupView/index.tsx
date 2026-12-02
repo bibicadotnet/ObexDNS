@@ -115,10 +115,22 @@ export const SetupView: React.FC<SetupViewProps> = ({ profileId, profileKey, pro
             const fallbackGeo = await fallbackRes.json();
             if (fallbackGeo.success) {
               if (fallbackGeo.country) clientData.country = fallbackGeo.country;
+              if (fallbackGeo.country_code) clientData.countryCode = fallbackGeo.country_code;
+              if (fallbackGeo.continent_code) clientData.continentCode = fallbackGeo.continent_code;
               if (fallbackGeo.region) clientData.region = fallbackGeo.region;
               if (fallbackGeo.city) clientData.city = fallbackGeo.city;
               if (fallbackGeo.timezone?.id) clientData.timezone = fallbackGeo.timezone.id;
               if (fallbackGeo.connection?.org) clientData.asOrganization = fallbackGeo.connection.org;
+              if (fallbackGeo.as_domain || fallbackGeo.connection?.domain) {
+                clientData.asDomain = fallbackGeo.as_domain || fallbackGeo.connection?.domain;
+              }
+              if (fallbackGeo.confidence) clientData.confidence = fallbackGeo.confidence;
+              if (fallbackGeo.anycast) clientData.anycast = fallbackGeo.anycast;
+              if (fallbackGeo.proxy) clientData.proxy = fallbackGeo.proxy;
+              if (!clientData.asn && typeof fallbackGeo.connection?.asn === "string") {
+                const m = fallbackGeo.connection.asn.match(/^AS(\d+)/i);
+                if (m) clientData.asn = Number(m[1]);
+              }
             }
           }
         } catch {

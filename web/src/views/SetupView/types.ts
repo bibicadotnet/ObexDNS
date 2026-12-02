@@ -10,11 +10,17 @@ export interface SetupViewProps {
 export interface ClientInfo {
   ip: string;
   country: string;
+  countryCode?: string;
+  continentCode?: string;
   region?: string;
   city: string;
   timezone?: string;
   asn: number;
   asOrganization: string;
+  asDomain?: string;
+  confidence?: "high" | "medium" | "low" | "none";
+  anycast?: boolean;
+  proxy?: Record<string, boolean>;
   connectedProfileId?: string;
   substituteDomain?: string;
   dotDomain?: string;

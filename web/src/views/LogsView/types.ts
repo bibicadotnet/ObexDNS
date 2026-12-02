@@ -9,6 +9,7 @@ export interface LogEntry {
   reason?: string;
   client_ip: string;
   geo_country?: string;
+  client_geoip?: string; // Optional JSON string attached on single-log detail lookup
   answer?: string;
   dest_geoip?: string; // JSON string
   ecs?: string;

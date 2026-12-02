@@ -1,3 +1,5 @@
+import type { GeoIPConfidence, GeoIPProxyFlags } from "../../../utils/geoip";
+
 /**
  * Summary count for a specific DNS action (PASS, BLOCK, REDIRECT, FAIL).
  */
@@ -30,6 +32,15 @@ export interface ClientCountResult {
   client_ip: string;
   geo_country: string | null;
   count: number;
+  city?: string;
+  region?: string;
+  country?: string;
+  isp?: string;
+  as?: string;
+  as_domain?: string;
+  confidence?: GeoIPConfidence;
+  anycast?: boolean;
+  proxy?: GeoIPProxyFlags;
 }
 
 /**

@@ -436,7 +436,7 @@ async function run() {
   assert.equal((await fetchGeoIP('192.248.189.215'))?.proxy?.is_vpn, true);
   assert.equal((await fetchGeoIP('2606:4700::1111'))?.city, 'MergedFirst6');
 
-  // Verify /api/geoip returns rich metadata & anycast flag
+  // Verify /api/geoip & /api/clientinfo return rich metadata & anycast flag
   const anycastApi = (await (await handleSystemRequest(new Request('http://x/api/geoip?ip=1.1.1.1'), {} as any)).json()) as any;
   assert.equal(anycastApi.success, true);
   assert.equal(anycastApi.local, true);
@@ -445,7 +445,16 @@ async function run() {
   assert.equal(anycastApi.as_domain, 'cloudflare.com');
   assert.equal(anycastApi.flag.emoji, '🌐');
 
-  // Verify SQLite destination analytics & rollups separate ANYCAST from US
+  const clientInfoApi = (await (await handleSystemRequest(new Request('http://x/api/clientinfo', {
+    headers: { 'CF-Connecting-IP': '8.8.8.8', 'CF-IPCountry': 'VN' }
+  }), {} as any)).json()) as any;
+  assert.equal(clientInfoApi.city, 'MergedFirst');
+  assert.equal(clientInfoApi.asOrganization, 'VNPT Corp');
+  assert.equal(clientInfoApi.asDomain, 'vnpt.vn');
+  assert.equal(clientInfoApi.confidence, 'high');
+  assert.equal(clientInfoApi.continentCode, 'AS');
+
+  // Verify SQLite destination analytics, client enrichment, & rollups separate ANYCAST from US
   const { initServerfullDb } = await import('../src/serverfull/db');
   const { LogModel } = await import('../src/models/log');
   const { LogAggregationModel } = await import('../src/models/log/aggregation');
@@ -470,6 +479,11 @@ async function run() {
   await sqliteDb.batch(stmts);
   const dests = await logModel.getDestinations('p1', baseTs - 60, baseTs + 60);
   assert.deepEqual(dests.map((d) => [d.country_code, d.count]).sort(), [['ANYCAST', 1], ['SG', 1]]);
+  const enrichedClients = await logModel.getClients('p1', baseTs - 60, baseTs + 60);
+  assert.equal(enrichedClients.length, 1);
+  assert.equal(enrichedClients[0].city, 'MergedFirst');
+  assert.equal(enrichedClients[0].isp, 'VNPT Corp');
+  assert.equal(enrichedClients[0].as_domain, 'vnpt.vn');
   const anycastIsps = await logModel.getISPByCountry('p1', 'ANYCAST', baseTs - 60, baseTs + 60);
   assert.deepEqual(anycastIsps, [{ name: 'Cloudflare, Inc.', count: 1 }]);
   const filteredAnycast = await logModel.getLogs('p1', { since: baseTs - 60, until: baseTs + 60, dest_country: 'ANYCAST' });

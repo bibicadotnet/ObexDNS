@@ -1,21 +1,14 @@
 import type { LogEntry } from "../types";
+import {
+  extractGeoFlags,
+  normalizeConfidence,
+  type ApiGeoIpResponse,
+  type GeoConfidence,
+  type GeoFlagItem,
+  type GeoProxyInput,
+} from "../../../utils/geoFlags";
 
-export type DestFlagKey =
-  | "anycast"
-  | "cdn"
-  | "hosting"
-  | "vpn"
-  | "tor"
-  | "proxy"
-  | "anonymous"
-  | "school";
-
-export interface DestFlagItem {
-  key: DestFlagKey;
-  labelKey: string;
-  defaultLabel: string;
-  intent: "primary" | "warning" | "danger" | "none";
-}
+export type { GeoFlagKey, GeoFlagItem } from "../../../utils/geoFlags";
 
 export interface ParsedDestGeo {
   countryCode?: string;
@@ -30,84 +23,40 @@ export interface ParsedDestGeo {
   org?: string;
   as?: string;
   asDomain?: string;
-  confidence?: "high" | "medium" | "low" | "none";
+  confidence?: GeoConfidence;
   isAnycast: boolean;
-  flags: DestFlagItem[];
+  flags: GeoFlagItem[];
 }
 
-const FLAG_DEFS: ReadonlyArray<{
-  proxyKey: string;
-  key: DestFlagKey;
-  labelKey: string;
-  defaultLabel: string;
-  intent: DestFlagItem["intent"];
-}> = [
-  { proxyKey: "is_anycast", key: "anycast", labelKey: "logs.flagAnycast", defaultLabel: "Anycast", intent: "primary" },
-  { proxyKey: "is_cdn", key: "cdn", labelKey: "logs.flagCdn", defaultLabel: "CDN", intent: "primary" },
-  { proxyKey: "is_hosting", key: "hosting", labelKey: "logs.flagHosting", defaultLabel: "Hosting", intent: "none" },
-  { proxyKey: "is_vpn", key: "vpn", labelKey: "logs.flagVpn", defaultLabel: "VPN", intent: "warning" },
-  { proxyKey: "is_tor", key: "tor", labelKey: "logs.flagTor", defaultLabel: "Tor", intent: "danger" },
-  { proxyKey: "is_proxy", key: "proxy", labelKey: "logs.flagProxy", defaultLabel: "Proxy", intent: "warning" },
-  { proxyKey: "is_anonymous", key: "anonymous", labelKey: "logs.flagAnonymous", defaultLabel: "Anonymous", intent: "warning" },
-  { proxyKey: "is_school", key: "school", labelKey: "logs.flagSchool", defaultLabel: "School", intent: "none" },
-];
-
-/**
- * Extracts normalized destination geolocation, ASN, confidence, and proxy/network flags
- * from a log entry's materialized columns and `dest_geoip` JSON payload.
- */
-export function parseLogDestGeo(log: Partial<LogEntry> | null | undefined): ParsedDestGeo | null {
-  if (!log) return null;
-
-  let raw: Record<string, any> | null = null;
-  if (log.dest_geoip && typeof log.dest_geoip === "string" && log.dest_geoip.startsWith("{")) {
-    try {
-      raw = JSON.parse(log.dest_geoip);
-    } catch {
-      raw = null;
-    }
-  }
-
-  let countryCode = log.dest_country_code || raw?.country_code || undefined;
+function buildParsedGeo(
+  raw: Record<string, any> | null,
+  fallback?: { countryCode?: string | null; country?: string | null; isp?: string | null }
+): ParsedDestGeo | null {
+  let countryCode = fallback?.countryCode || raw?.country_code || undefined;
   if (typeof countryCode === "string") {
     countryCode = countryCode.trim().toUpperCase() || undefined;
   }
 
-  const proxy = raw?.proxy && typeof raw.proxy === "object" ? (raw.proxy as Record<string, unknown>) : undefined;
+  const proxy = raw?.proxy && typeof raw.proxy === "object" ? (raw.proxy as GeoProxyInput) : undefined;
   const isAnycast = Boolean(raw?.anycast || proxy?.is_anycast || countryCode === "ANYCAST");
 
   if (!countryCode && isAnycast) {
     countryCode = "ANYCAST";
   }
 
-  const flags: DestFlagItem[] = [];
-  for (const def of FLAG_DEFS) {
-    const active = def.key === "anycast" ? isAnycast : proxy?.[def.proxyKey] === true;
-    if (active) {
-      flags.push({
-        key: def.key,
-        labelKey: def.labelKey,
-        defaultLabel: def.defaultLabel,
-        intent: def.intent,
-      });
-    }
-  }
-
-  const country = log.dest_country || raw?.country || (isAnycast ? "Anycast" : undefined);
-  const isp = raw?.isp || log.dest_isp || undefined;
-  const org = raw?.org || undefined;
-  const as = raw?.as || undefined;
-  const asDomain = raw?.as_domain || undefined;
+  const flags = extractGeoFlags({ anycast: isAnycast, proxy });
+  const country = fallback?.country || raw?.country || (isAnycast ? "Anycast" : undefined);
+  const isp = raw?.isp || raw?.connection?.org || fallback?.isp || undefined;
+  const org = raw?.org || raw?.connection?.org || undefined;
+  const as = raw?.as || raw?.connection?.asn || undefined;
+  const asDomain = raw?.as_domain || raw?.connection?.domain || undefined;
   const city = raw?.city || undefined;
   const region = raw?.region || undefined;
-  const timezone = raw?.timezone || undefined;
+  const timezone = typeof raw?.timezone === "string" ? raw.timezone : raw?.timezone?.id || undefined;
   const continentCode = raw?.continent_code || undefined;
   const latitude = typeof raw?.latitude === "number" && Number.isFinite(raw.latitude) ? raw.latitude : undefined;
   const longitude = typeof raw?.longitude === "number" && Number.isFinite(raw.longitude) ? raw.longitude : undefined;
-  const confidence =
-    raw?.confidence === "high" || raw?.confidence === "medium" || raw?.confidence === "low" || raw?.confidence === "none"
-      ? raw.confidence
-      : undefined;
+  const confidence = normalizeConfidence(raw?.confidence);
 
   if (!countryCode && !country && !isp && !org && !as && !isAnycast && flags.length === 0) {
     return null;
@@ -130,4 +79,39 @@ export function parseLogDestGeo(log: Partial<LogEntry> | null | undefined): Pars
     isAnycast,
     flags,
   };
+}
+
+function safeParseJson(jsonStr?: string | null): Record<string, any> | null {
+  if (!jsonStr || typeof jsonStr !== "string" || !jsonStr.startsWith("{")) return null;
+  try {
+    return JSON.parse(jsonStr);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts normalized destination geolocation, ASN, confidence, and proxy/network flags
+ * from a log entry's materialized columns and `dest_geoip` JSON payload.
+ */
+export function parseLogDestGeo(log: Partial<LogEntry> | null | undefined): ParsedDestGeo | null {
+  if (!log) return null;
+  return buildParsedGeo(safeParseJson(log.dest_geoip), {
+    countryCode: log.dest_country_code,
+    country: log.dest_country,
+    isp: log.dest_isp,
+  });
+}
+
+/**
+ * Extracts normalized client geolocation, ASN, confidence, and proxy/network flags
+ * from `client_geoip` JSON or an on-demand `/api/geoip` lookup response.
+ */
+export function parseLogClientGeo(
+  log: Partial<LogEntry> | null | undefined,
+  apiGeo?: ApiGeoIpResponse | null
+): ParsedDestGeo | null {
+  const raw = safeParseJson(log?.client_geoip) || (apiGeo as Record<string, any> | null) || null;
+  if (!raw && !log?.geo_country) return null;
+  return buildParsedGeo(raw, { countryCode: log?.geo_country });
 }

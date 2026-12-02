@@ -1,6 +1,45 @@
 import { D1Database } from "@cloudflare/workers-types";
 import { LogAggregationModel, planRollupQuery, planHitRange } from "../aggregation";
+import { fetchGeoIP, isLocalGeoReady, type GeoIP } from "../../../utils/geoip";
+import { isPublicInternetIP } from "../../../utils/validator";
 import { ClientCountResult } from "./types";
+
+async function enrichClientsWithLocalGeo(rows: ClientCountResult[]): Promise<ClientCountResult[]> {
+  if (!isLocalGeoReady() || rows.length === 0) return rows;
+
+  const lookupMap = new Map<string, GeoIP | null>();
+  const uniqueIps = Array.from(
+    new Set(
+      rows
+        .map((r) => r.client_ip)
+        .filter((ip) => ip && ip !== "[Encrypted]" && isPublicInternetIP(ip))
+    )
+  );
+
+  await Promise.all(
+    uniqueIps.map(async (ip) => {
+      lookupMap.set(ip, await fetchGeoIP(ip).catch(() => null));
+    })
+  );
+
+  return rows.map((row) => {
+    const geo = lookupMap.get(row.client_ip);
+    if (!geo) return row;
+    return {
+      ...row,
+      geo_country: row.geo_country || (geo.country_code ? geo.country_code.toUpperCase() : geo.anycast ? "ANYCAST" : row.geo_country),
+      ...(geo.city ? { city: geo.city } : {}),
+      ...(geo.region ? { region: geo.region } : {}),
+      ...(geo.country ? { country: geo.country } : {}),
+      ...(geo.isp || geo.org ? { isp: geo.isp || geo.org } : {}),
+      ...(geo.as ? { as: geo.as } : {}),
+      ...(geo.as_domain ? { as_domain: geo.as_domain } : {}),
+      ...(geo.confidence ? { confidence: geo.confidence } : {}),
+      ...(geo.anycast ? { anycast: geo.anycast } : {}),
+      ...(geo.proxy ? { proxy: geo.proxy } : {}),
+    };
+  });
+}
 
 /**
  * Handles client device and IP-level analytics.
@@ -67,7 +106,7 @@ export class LogClientAnalytics {
           )
           .bind(...params, ...hitParams)
           .all<ClientCountResult>();
-        return results;
+        return enrichClientsWithLocalGeo(results);
       }
       const { results } = await this.db
         .prepare(
@@ -75,7 +114,7 @@ export class LogClientAnalytics {
         )
         .bind(...params)
         .all<ClientCountResult>();
-      return results;
+      return enrichClientsWithLocalGeo(results);
     }
 
     let rollupWhere =
@@ -124,7 +163,7 @@ export class LogClientAnalytics {
         )
         .bind(...rollupParams)
         .all<ClientCountResult>();
-      return results;
+      return enrichClientsWithLocalGeo(results);
     }
 
     const { results } = await this.db
@@ -135,6 +174,6 @@ export class LogClientAnalytics {
       )
       .bind(...allParams)
       .all<ClientCountResult>();
-    return results;
+    return enrichClientsWithLocalGeo(results);
   }
 }

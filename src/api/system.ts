@@ -2,7 +2,7 @@ import { Env } from '../types';
 import { cacheUtils } from '../utils/cache';
 import { PROBE_NONCE_RE, getActiveProfileId, getVerifyProbe } from '../utils/activeDns';
 import { getPresetEchFrontingDomains } from '../utils/ech/constants';
-import { fetchGeoIP, isLocalGeoReady, GeoIP } from '../utils/geoip';
+import { fetchGeoIP, isLocalGeoReady, GeoIP, GeoIPConfidence, GeoIPProxyFlags } from '../utils/geoip';
 import { isPublicInternetIP, isIPv4, isIPv6 } from '../utils/validator';
 import { isServerfullEnv } from '../utils/serverfullEnv';
 import { getIconConfig, iconErrorResponse, iconHitResponse, iconMissResponse, lookupWebsiteIcon, normalizeIconDomain } from '../utils/websiteIcon';
@@ -34,34 +34,46 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
     let timezone = cf?.timezone || request.headers.get("CF-Timezone") || "";
     let asn = cf?.asn ? Number(cf.asn) : (request.headers.get("CF-ASN") ? Number(request.headers.get("CF-ASN")) : 0);
     let asOrganization = cf?.asOrganization || request.headers.get("CF-AS-Org") || "";
+    let continentCode: string | undefined = cf?.continent || undefined;
+    let asDomain: string | undefined;
+    let confidence: GeoIPConfidence | undefined;
+    let anycast: boolean | undefined;
+    let proxy: GeoIPProxyFlags | undefined;
 
-    // If geolocation is missing (e.g. Serverfull mode or direct reverse proxy), resolve via GeoIP
-    if (!country || country === "UNKNOWN" || country === "UN" || country === "XX") {
-      if (!isPublicInternetIP(clientIp)) {
-        country = "Private Network";
-        countryCode = "LAN";
-        region = "LAN";
-        city = "Local";
-        timezone = "UNKNOWN";
-        asOrganization = "Private Network";
-      } else {
-        try {
-          const geo = await fetchGeoIP(clientIp);
-          if (geo) {
-            country = geo.country || geo.country_code || (geo.anycast ? "Anycast" : "UNKNOWN");
-            countryCode = geo.country_code || (geo.anycast ? "ANYCAST" : "UNKNOWN");
-            region = geo.region || "UNKNOWN";
-            city = geo.city || "UNKNOWN";
-            timezone = geo.timezone || "UNKNOWN";
-            asOrganization = geo.org || geo.isp || "UNKNOWN";
-            if (!asn && geo.as) {
-              const asnMatch = geo.as.match(/^AS(\d+)/i);
-              if (asnMatch) asn = Number(asnMatch[1]);
-            }
+    // Resolve via local GeoIP when ready (in-memory, zero external call) or when edge geolocation is missing
+    if (!isPublicInternetIP(clientIp)) {
+      country = "Private Network";
+      countryCode = "LAN";
+      region = "LAN";
+      city = "Local";
+      timezone = "UNKNOWN";
+      asOrganization = "Private Network";
+    } else if (isLocalGeoReady() || !country || country === "UNKNOWN" || country === "UN" || country === "XX") {
+      try {
+        const geo = await fetchGeoIP(clientIp);
+        if (geo) {
+          if (geo.country || !country || country === "UNKNOWN" || country === "UN" || country === "XX") {
+            country = geo.country || geo.country_code || (geo.anycast ? "Anycast" : country || "UNKNOWN");
           }
-        } catch (e) {
-          console.warn(`[ClientInfo] Failed resolving geoip for ${clientIp}:`, e);
+          if (geo.country_code || !countryCode || countryCode === "UNKNOWN" || countryCode === "UN" || countryCode === "XX") {
+            countryCode = geo.country_code || (geo.anycast ? "ANYCAST" : countryCode || "UNKNOWN");
+          }
+          if (geo.region) region = geo.region;
+          if (geo.city) city = geo.city;
+          if (geo.timezone) timezone = geo.timezone;
+          if (geo.org || geo.isp) asOrganization = geo.org || geo.isp || asOrganization;
+          if (geo.continent_code) continentCode = geo.continent_code;
+          if (geo.as_domain) asDomain = geo.as_domain;
+          if (geo.confidence) confidence = geo.confidence;
+          if (geo.anycast) anycast = geo.anycast;
+          if (geo.proxy) proxy = geo.proxy;
+          if (!asn && geo.as) {
+            const asnMatch = geo.as.match(/^AS(\d+)/i);
+            if (asnMatch) asn = Number(asnMatch[1]);
+          }
         }
+      } catch (e) {
+        console.warn(`[ClientInfo] Failed resolving geoip for ${clientIp}:`, e);
       }
     }
 
@@ -71,11 +83,16 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
       ip: clientIp,
       country: country || "UNKNOWN",
       countryCode: countryCode || undefined,
+      continentCode,
       region: region || "UNKNOWN",
       city: city || "UNKNOWN",
       timezone: timezone || "UNKNOWN",
       asn: asn || 0,
       asOrganization: asOrganization || "UNKNOWN",
+      asDomain,
+      confidence,
+      anycast,
+      proxy,
       connectedProfileId: connectedProfileId || null,
       substituteDomain: env.SUBSTITUTE_DOMAIN || DEFAULT_SUBSTITUTE_DOMAIN,
       dotDomain: env.SERVERFULL_DOT_DOMAIN || env.DOT_DOMAIN || null,

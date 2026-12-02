@@ -1,10 +1,18 @@
 import React, { useState } from "react";
-import { Section, SectionCard, Spinner, PopoverNext } from "@blueprintjs/core";
+import { Section, SectionCard, Spinner, PopoverNext, Tag } from "@blueprintjs/core";
 import { Activity, ShieldCheck, Server, Globe, MapPin, Eye, EyeOff, RotateCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import clsx from "clsx";
 import type { ClientInfo } from "../types";
 import { useDeploymentMode } from "../../../hooks/useDeploymentMode";
+import { getFlagEmoji } from "../../../utils/getFlagEmoji";
+import { formatCountryName } from "../../../utils/formatCountryName";
+import {
+  CONFIDENCE_INTENT,
+  CONFIDENCE_LABEL_META,
+  extractGeoFlags,
+  normalizeConfidence,
+} from "../../../utils/geoFlags";
 
 export interface VerifyConnectionCardProps {
   isVerifying: boolean;
@@ -33,9 +41,21 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
   traceInfo,
   edgeLocation,
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { isServerfull } = useDeploymentMode();
   const [isTraceOpen, setIsTraceOpen] = useState(false);
+  const clientFlags = clientInfo
+    ? extractGeoFlags({ anycast: clientInfo.anycast, proxy: clientInfo.proxy })
+    : [];
+  const clientConfidence = normalizeConfidence(clientInfo?.confidence);
+  const clientOrg =
+    clientInfo?.asOrganization && clientInfo.asOrganization !== "UNKNOWN"
+      ? clientInfo.asOrganization
+      : undefined;
+  const clientCountryDisplay =
+    clientInfo?.countryCode && clientInfo.countryCode !== "LAN" && clientInfo.countryCode !== "UNKNOWN"
+      ? formatCountryName(clientInfo.countryCode, i18n.language) || clientInfo.country
+      : clientInfo?.country;
 
   const edgeServerCardNode = (
     <div
@@ -119,6 +139,35 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
                       {clientInfo.ip}
                     </span>
                   </div>
+                  {(clientInfo.asn > 0 || clientOrg || clientInfo.asDomain || clientFlags.length > 0) && (
+                    <div
+                      className={clsx(
+                        "mt-1.5 space-y-1 transition-[filter] duration-200",
+                        !showIp && "filter blur-[6px] select-none"
+                      )}
+                    >
+                      {(clientInfo.asn > 0 || clientOrg || clientInfo.asDomain) && (
+                        <div className="text-[11px] text-gray-500 flex flex-wrap items-center gap-1">
+                          {clientInfo.asn > 0 && <span className="font-mono">AS{clientInfo.asn}</span>}
+                          {clientOrg && <span className="truncate max-w-44" title={clientOrg}>{clientOrg}</span>}
+                          {clientInfo.asDomain && (
+                            <Tag minimal className="font-mono text-[10px]">
+                              {clientInfo.asDomain}
+                            </Tag>
+                          )}
+                        </div>
+                      )}
+                      {clientFlags.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {clientFlags.map((f) => (
+                            <Tag key={f.key} minimal round intent={f.intent} className="text-[10px]">
+                              {t(f.labelKey, f.defaultLabel)}
+                            </Tag>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="bg-white p-4 rounded-lg border border-gray-100 shadow-sm flex items-start gap-3">
@@ -133,13 +182,33 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
                   <div className="font-semibold text-sm text-gray-900 truncate">
                     <span className={clsx("transition-[filter] duration-200 inline-block", !showLocation && "filter blur-[6px] select-none")}>
                       {(() => {
-                        const parts = [clientInfo.city, clientInfo.region, clientInfo.country].filter(
-                          (p): p is string => Boolean(p && p !== "UNKNOWN")
+                        const parts = [clientInfo.city, clientInfo.region, clientCountryDisplay].filter(
+                          (p): p is string => Boolean(p && p !== "UNKNOWN" && p !== "Local" && p !== "LAN")
                         );
-                        return parts.length > 0 ? parts.join(", ") : t("setup.detecting");
+                        const flag = clientInfo.countryCode ? `${getFlagEmoji(clientInfo.countryCode)} ` : "";
+                        if (parts.length > 0) return `${flag}${parts.join(", ")}`;
+                        if (clientCountryDisplay && clientCountryDisplay !== "UNKNOWN") return `${flag}${clientCountryDisplay}`;
+                        return t("setup.detecting");
                       })()}
                     </span>
                   </div>
+                  {((clientInfo.timezone && clientInfo.timezone !== "UNKNOWN") || clientConfidence) && (
+                    <div
+                      className={clsx(
+                        "mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500 transition-[filter] duration-200",
+                        !showLocation && "filter blur-[6px] select-none"
+                      )}
+                    >
+                      {clientInfo.timezone && clientInfo.timezone !== "UNKNOWN" && (
+                        <span className="truncate">{clientInfo.timezone}</span>
+                      )}
+                      {clientConfidence && (
+                        <Tag minimal round intent={CONFIDENCE_INTENT[clientConfidence]} className="text-[10px]">
+                          {t(CONFIDENCE_LABEL_META[clientConfidence].key, CONFIDENCE_LABEL_META[clientConfidence].defaultLabel)}
+                        </Tag>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
               {!isServerfull ? (
