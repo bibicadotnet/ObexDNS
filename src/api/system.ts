@@ -48,8 +48,8 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
         try {
           const geo = await fetchGeoIP(clientIp);
           if (geo) {
-            country = geo.country || geo.country_code || "UNKNOWN";
-            countryCode = geo.country_code || "UNKNOWN";
+            country = geo.country || geo.country_code || (geo.anycast ? "Anycast" : "UNKNOWN");
+            countryCode = geo.country_code || (geo.anycast ? "ANYCAST" : "UNKNOWN");
             region = geo.region || "UNKNOWN";
             city = geo.city || "UNKNOWN";
             timezone = geo.timezone || "UNKNOWN";
@@ -264,7 +264,9 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
         const emoji =
           geo.country_code && geo.country_code.length === 2
             ? String.fromCodePoint(...geo.country_code.toUpperCase().split('').map((c) => 127397 + c.charCodeAt(0)))
-            : '';
+            : geo.anycast
+              ? '🌐'
+              : '';
 
         return new Response(
           JSON.stringify({
@@ -272,10 +274,17 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
             ip: targetIp || (geo as any).query || 'server',
             country: geo.country,
             country_code: geo.country_code,
+            continent_code: geo.continent_code,
             region: geo.region,
             city: geo.city,
+            latitude: geo.latitude,
+            longitude: geo.longitude,
             timezone: { id: geo.timezone },
-            connection: { org: geo.org || geo.isp, asn: geo.as },
+            connection: { org: geo.org || geo.isp, asn: geo.as, domain: geo.as_domain },
+            as_domain: geo.as_domain,
+            confidence: geo.confidence,
+            anycast: geo.anycast,
+            proxy: geo.proxy,
             flag: { emoji },
             // Tells the dashboard not to ask a third-party service from the browser.
             ...(targetIp && isLocalGeoReady() ? { local: true } : {})

@@ -538,7 +538,13 @@
     "syncAlreadyUpToDate": "Local records are already up to date",
     "syncFailed": "Failed to sync local records",
     "syncStopped": "Sync stopped",
-    "stopSync": "Stop sync"
+    "stopSync": "Stop sync",
+    "anycastGlobalEdge": "Anycast / Global Edge",
+    "anycastMapHint": "Anycast / Global Edge traffic is separated from country coordinates",
+    "destinationBreakdown": "Top Destinations & Global Edge",
+    "clickToInspectIsps": "Click an item to inspect top networks / ISPs",
+    "showAllDestinations": "Show all ({{count}})",
+    "showLess": "Show less"
   },
   "logs": {
     "title": "Query Logs",
@@ -632,7 +638,21 @@
     "clearLogsConfirmDesc": "Are you sure you want to clear all resolution logs for this profile? This action cannot be undone.",
     "rotatedKeyNotificationDesc": "According to single-use rules, your old recovery key is invalid and a new 30-digit emergency recovery key has been generated. Please copy and save it securely offline immediately; it cannot be viewed again once closed!",
     "enterRecoveryKeyPrompt": "Please enter the 30-digit emergency recovery key. Note: According to single-use rules, the recovery key will be automatically rotated immediately after successful verification.",
-    "exportPartialEncryptedWarning": "Some logs are in an encrypted state and not unlocked; exported data may contain undecrypted content."
+    "exportPartialEncryptedWarning": "Some logs are in an encrypted state and not unlocked; exported data may contain undecrypted content.",
+    "anycastGlobalEdge": "Anycast / Global Edge",
+    "anycastDesc": "Distributed across multiple edge locations worldwide",
+    "confidenceHigh": "High confidence",
+    "confidenceMedium": "Medium confidence",
+    "confidenceLow": "Low confidence",
+    "confidenceNone": "Global / Anycast",
+    "flagAnycast": "Anycast",
+    "flagCdn": "CDN",
+    "flagHosting": "Hosting",
+    "flagVpn": "VPN",
+    "flagTor": "Tor",
+    "flagProxy": "Proxy",
+    "flagAnonymous": "Anonymous",
+    "flagSchool": "School"
   },
   "filtering": {
     "title": "External Lists",

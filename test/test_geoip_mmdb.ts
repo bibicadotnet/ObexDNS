@@ -46,6 +46,9 @@ function encoder() {
     length += b.length;
   };
   const write = (v: unknown): void => {
+    if (typeof v === 'boolean') {
+      return push(control(14, v ? 1 : 0));
+    }
     if (typeof v === 'string') {
       const seen = strings.get(v);
       if (seen !== undefined && seen < 2048) return push(Buffer.from([0x20 | (seen >> 8), seen & 255]));
@@ -55,6 +58,12 @@ function encoder() {
       return push(b);
     }
     if (typeof v === 'number') {
+      if (!Number.isInteger(v)) {
+        const b = Buffer.allocUnsafe(8);
+        b.writeDoubleBE(v, 0);
+        push(control(3, 8));
+        return push(b);
+      }
       const b = uintBytes(v);
       push(control(b.length > 4 ? 9 : 6, b.length));
       return push(b);
@@ -153,6 +162,89 @@ const asnDb = () =>
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'geoip-test-'));
 
+/** Builds a flat .tar.gz archive (like mmdb.bibica.net/ip.mmdb.tar.gz): ip.mmdb at root */
+function flatArchive(filename: string, db: Buffer): Buffer {
+  const work = fs.mkdtempSync(path.join(tmp, 'pack-flat-'));
+  fs.writeFileSync(path.join(work, filename), db);
+  execFileSync('tar', ['-czf', 'out.tar.gz', filename], { cwd: work });
+  return fs.readFileSync(path.join(work, 'out.tar.gz'));
+}
+
+const mergedDb = (tag: string, padding = 0) =>
+  buildMmdb(
+    'Merged-IP-City-ASN',
+    [
+      // Normal residential IP: resolved matches country -> keeps city, region, timezone, coords, sparse proxy absent
+      [
+        '8.8.8.0/24',
+        {
+          city: names(tag),
+          continent: { code: 'AS' },
+          country: { iso_code: 'VN', ...names('Vietnam') },
+          subdivisions: [names('Ho Chi Minh')],
+          location: { latitude: 10.9794, longitude: 106.6485, time_zone: 'Asia/Ho_Chi_Minh' },
+          asn: { autonomous_system_number: 45899, autonomous_system_organization: 'VNPT Corp', as_domain: 'vnpt.vn' },
+          resolved: { country_code: 'VN', continent_code: 'AS', confidence: 'high' }
+        }
+      ],
+      // Explicit anycast IP: must NOT leak AU/Sydney or registered_country
+      [
+        '1.1.1.0/24',
+        {
+          city: names('Sydney'),
+          continent: { code: 'OC' },
+          country: { iso_code: 'AU', ...names('Australia') },
+          registered_country: { iso_code: 'AU', ...names('Australia') },
+          location: { latitude: -33.8688, longitude: 151.209 },
+          asn: { autonomous_system_number: 13335, autonomous_system_organization: 'Cloudflare, Inc.', as_domain: 'cloudflare.com' },
+          proxy: { is_anonymous: true, is_anycast: true, is_cdn: true, is_proxy: true },
+          resolved: { anycast: true, confidence: 'none' }
+        }
+      ],
+      // CDN anycast where proxy.is_anycast is absent, but resolved.anycast is true
+      [
+        '142.250.4.0/24',
+        {
+          continent: { code: 'NA' },
+          country: { iso_code: 'US', ...names('United States') },
+          location: { latitude: 37.751, longitude: -97.822, time_zone: 'America/Chicago' },
+          asn: { autonomous_system_number: 15169, autonomous_system_organization: 'Google LLC', as_domain: 'google.com' },
+          proxy: { is_cdn: true, is_hosting: true },
+          resolved: { anycast: true, confidence: 'none' }
+        }
+      ],
+      // Disagreement case: MaxMind says US/Mountain View, IPinfo/resolved corrects to SG
+      [
+        '74.125.200.0/24',
+        {
+          city: names('Mountain View'),
+          continent: { code: 'NA' },
+          country: { iso_code: 'US', ...names('United States') },
+          location: { latitude: 37.4056, longitude: -122.0775, time_zone: 'America/Los_Angeles' },
+          asn: { autonomous_system_number: 15169, autonomous_system_organization: 'Google LLC', as_domain: 'google.com' },
+          proxy: { is_cdn: true, is_hosting: true },
+          resolved: { country_code: 'SG', continent_code: 'AS', confidence: 'low' }
+        }
+      ],
+      // VPN endpoint
+      [
+        '192.248.189.0/24',
+        {
+          city: names('Frankfurt'),
+          continent: { code: 'EU' },
+          country: { iso_code: 'DE', ...names('Germany') },
+          asn: { autonomous_system_number: 20473, autonomous_system_organization: 'The Constant Company, LLC', as_domain: 'vultr.com' },
+          proxy: { is_anonymous: true, is_hosting: true, is_proxy: true, is_vpn: true },
+          resolved: { country_code: 'DE', continent_code: 'EU', confidence: 'high' }
+        }
+      ],
+      ['2606:4700::/32', { city: names(`${tag}6`), continent: { code: 'AS' }, country: { iso_code: 'SG', ...names('Singapore') }, resolved: { country_code: 'SG', continent_code: 'AS', confidence: 'medium' } }]
+    ],
+    28,
+    undefined,
+    padding
+  );
+
 /** Builds the .tar.gz layout MaxMind ships: <edition>_<date>/<edition>.mmdb */
 function archive(edition: string, db: Buffer): Buffer {
   const work = fs.mkdtempSync(path.join(tmp, 'pack-'));
@@ -234,15 +326,167 @@ async function run() {
   assert.throws(() => MmdbReader.open(broken, pool), /larger than the file/);
   console.log('  reader ok');
 
-  // 2. Configuration
+  // 2. Configuration: default unified ip.mmdb vs disabled vs legacy dual-DB
   const defaults = readGeoIpConfig({}, '/data/dns_worker.sqlite');
   assert.equal(defaults.dataDir, path.resolve('/data/geoip'));
-  assert.deepEqual(defaults.databases.map((d) => d.download), [false, false], 'nothing is downloaded without credentials');
+  assert.equal(defaults.databases.length, 1);
+  assert.equal(defaults.databases[0].name, 'ip');
+  assert.equal(defaults.databases[0].type, 'Merged');
+  assert.equal(defaults.databases[0].url, 'https://mmdb.bibica.net/ip.mmdb.tar.gz');
+  assert.equal(defaults.databases[0].download, true);
   assert.equal(defaults.syncIntervalHours, 24);
+
+  const disabledCfg = readGeoIpConfig({ GEOIP_DB_URL: 'none' }, '/data/dns_worker.sqlite');
+  assert.equal(disabledCfg.databases[0].download, false);
+
+  const legacyDefaults = readGeoIpConfig({ GEOIP_CITY_URL: 'https://example.com/city.tar.gz' }, '/data/dns_worker.sqlite');
+  assert.deepEqual(legacyDefaults.databases.map((d) => [d.name, d.download]), [['GeoLite2-City', true], ['GeoLite2-ASN', false]]);
 
   await new Promise<void>((r) => storage.listen(0, 'localhost', () => r()));
   await new Promise<void>((r) => api.listen(0, '127.0.0.1', () => r()));
   const base = `http://127.0.0.1:${(api.address() as any).port}`;
+
+  // 2b. Unified ip.mmdb mode (mmdb.bibica.net schema: resolved, anycast, sparse proxy, as_domain)
+  const mergedServer = http.createServer((req, res) => {
+    if (req.url === '/ip.mmdb.tar.gz.sha256') {
+      const body = releases.get('ip.mmdb')?.body;
+      if (!body) { res.writeHead(404); return res.end(); }
+      return res.end(`${createHash('sha256').update(body).digest('hex')}\n`);
+    }
+    if (req.url === '/ip.mmdb.tar.gz') {
+      const body = releases.get('ip.mmdb')?.body;
+      if (!body) { res.writeHead(404); return res.end(); }
+      res.writeHead(200);
+      return res.end(body);
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((r) => mergedServer.listen(0, '127.0.0.1', () => r()));
+  const mergedBase = `http://127.0.0.1:${(mergedServer.address() as any).port}`;
+  releases.set('ip.mmdb', { body: flatArchive('ip.mmdb', mergedDb('MergedFirst', 20000)) });
+
+  const mergedDbPath = path.join(tmp, 'merged-data', 'db.sqlite');
+  const mergedEnv: any = {
+    GEOIP_DB_URL: `${mergedBase}/ip.mmdb.tar.gz`,
+    GEOIP_YIELD_CHUNK_KB: 16,
+    GEOIP_YIELD_SLEEP_MS: 1
+  };
+  let mergedService = initGeoIp(mergedEnv, mergedDbPath, {
+    databases: readGeoIpConfig(mergedEnv, mergedDbPath).databases.map((d) => ({ ...d, minBytes: 100 }))
+  });
+  assert.equal(isLocalGeoReady(), false);
+  assert.equal(await mergedService.update(), true);
+  assert.equal(isLocalGeoReady(), true);
+  assert.deepEqual(fs.readdirSync(path.join(tmp, 'merged-data', 'geoip')).sort(), ['ip.mmdb', 'ip.sha256']);
+
+  // Verify unified ip.mmdb lookup fidelity
+  assert.deepEqual(await fetchGeoIP('::ffff:8.8.8.8'), {
+    country: 'Vietnam',
+    country_code: 'VN',
+    continent_code: 'AS',
+    city: 'MergedFirst',
+    region: 'Ho Chi Minh',
+    timezone: 'Asia/Ho_Chi_Minh',
+    latitude: 10.9794,
+    longitude: 106.6485,
+    confidence: 'high',
+    org: 'VNPT Corp',
+    isp: 'VNPT Corp',
+    as: 'AS45899 VNPT Corp',
+    as_domain: 'vnpt.vn'
+  });
+  // Anycast: must NOT report Australia/Sydney
+  assert.deepEqual(await fetchGeoIP('1.1.1.1'), {
+    country: '',
+    country_code: '',
+    anycast: true,
+    confidence: 'none',
+    org: 'Cloudflare, Inc.',
+    isp: 'Cloudflare, Inc.',
+    as: 'AS13335 Cloudflare, Inc.',
+    as_domain: 'cloudflare.com',
+    proxy: { is_anycast: true, is_cdn: true, is_proxy: true, is_anonymous: true }
+  });
+  // Anycast via resolved.anycast even without proxy.is_anycast
+  assert.deepEqual(await fetchGeoIP('142.250.4.95'), {
+    country: '',
+    country_code: '',
+    anycast: true,
+    confidence: 'none',
+    org: 'Google LLC',
+    isp: 'Google LLC',
+    as: 'AS15169 Google LLC',
+    as_domain: 'google.com',
+    proxy: { is_hosting: true, is_cdn: true }
+  });
+  // Resolved overrides disagreeing MaxMind country (US -> SG) without inheriting Mountain View / Los_Angeles
+  assert.deepEqual(await fetchGeoIP('74.125.200.132'), {
+    country: 'Singapore',
+    country_code: 'SG',
+    continent_code: 'AS',
+    confidence: 'low',
+    org: 'Google LLC',
+    isp: 'Google LLC',
+    as: 'AS15169 Google LLC',
+    as_domain: 'google.com',
+    proxy: { is_hosting: true, is_cdn: true }
+  });
+  // VPN flags
+  assert.equal((await fetchGeoIP('192.248.189.215'))?.proxy?.is_vpn, true);
+  assert.equal((await fetchGeoIP('2606:4700::1111'))?.city, 'MergedFirst6');
+
+  // Verify /api/geoip returns rich metadata & anycast flag
+  const anycastApi = (await (await handleSystemRequest(new Request('http://x/api/geoip?ip=1.1.1.1'), {} as any)).json()) as any;
+  assert.equal(anycastApi.success, true);
+  assert.equal(anycastApi.local, true);
+  assert.equal(anycastApi.anycast, true);
+  assert.equal(anycastApi.country_code, '');
+  assert.equal(anycastApi.as_domain, 'cloudflare.com');
+  assert.equal(anycastApi.flag.emoji, '🌐');
+
+  // Verify SQLite destination analytics & rollups separate ANYCAST from US
+  const { initServerfullDb } = await import('../src/serverfull/db');
+  const { LogModel } = await import('../src/models/log');
+  const { LogAggregationModel } = await import('../src/models/log/aggregation');
+  const sqliteDb = initServerfullDb(mergedDbPath);
+  const agg = new LogAggregationModel(sqliteDb as any);
+  const logModel = new LogModel(sqliteDb as any, {} as any);
+  const baseTs = Math.floor(Date.now() / 1000) - 300;
+  const g1 = await fetchGeoIP('1.1.1.1');
+  const g2 = await fetchGeoIP('74.125.200.132');
+  const stmts = [
+    logModel.createInsertStatement({
+      id: 1, profile_id: 'p1', timestamp: baseTs, client_ip: '8.8.8.8', geo_country: 'VN',
+      domain: 'cloudflare.com', record_type: 'A', action: 'PASS', answer: '1.1.1.1',
+      dest_geoip: JSON.stringify(g1), dest_country_code: 'ANYCAST', dest_country: 'Anycast', dest_isp: g1?.isp || null
+    }),
+    logModel.createInsertStatement({
+      id: 2, profile_id: 'p1', timestamp: baseTs + 1, client_ip: '8.8.8.8', geo_country: 'VN',
+      domain: 'lh3.googleusercontent.com', record_type: 'A', action: 'PASS', answer: '74.125.200.132',
+      dest_geoip: JSON.stringify(g2), dest_country_code: 'SG', dest_country: 'Singapore', dest_isp: g2?.isp || null
+    })
+  ];
+  await sqliteDb.batch(stmts);
+  const dests = await logModel.getDestinations('p1', baseTs - 60, baseTs + 60);
+  assert.deepEqual(dests.map((d) => [d.country_code, d.count]).sort(), [['ANYCAST', 1], ['SG', 1]]);
+  const anycastIsps = await logModel.getISPByCountry('p1', 'ANYCAST', baseTs - 60, baseTs + 60);
+  assert.deepEqual(anycastIsps, [{ name: 'Cloudflare, Inc.', count: 1 }]);
+  const filteredAnycast = await logModel.getLogs('p1', { since: baseTs - 60, until: baseTs + 60, dest_country: 'ANYCAST' });
+  assert.equal(filteredAnycast.length, 1);
+  assert.equal(filteredAnycast[0].domain, 'cloudflare.com');
+  const rollupStmts = agg.createRollupUpsertStatements([
+    { profile_id: 'p1', timestamp: baseTs, client_ip: '8.8.8.8', geo_country: 'VN', domain: 'cloudflare.com', record_type: 'A', action: 'PASS', dest_geoip: JSON.stringify(g1) }
+  ]);
+  assert.ok(rollupStmts.length > 0);
+  sqliteDb.close();
+
+  await mergedService.dispose();
+  mergedServer.closeAllConnections();
+  mergedServer.close();
+  console.log('  unified ip.mmdb & anycast analytics ok');
+
+  // 2c. Legacy dual-DB mode (GeoLite2-City + GeoLite2-ASN)
   const env: any = {
     MAXMIND_ACCOUNT_ID: '123',
     MAXMIND_LICENSE_KEY: 'secret',
@@ -333,9 +577,14 @@ async function run() {
   await geo.dispose();
   assert.equal(isLocalGeoReady(), false);
 
-  // 8. Restart: loads from disk without any network, also without credentials
+  // 8. Restart: loads from disk without any network, even when no URLs are configured
   hits.length = 0;
-  geo = initGeoIp({} as any, dbPath);
+  geo = initGeoIp({ GEOIP_CITY_URL: 'legacy-city', GEOIP_ASN_URL: 'legacy-asn' } as any, dbPath, {
+    databases: readGeoIpConfig({ GEOIP_CITY_URL: 'legacy-city', GEOIP_ASN_URL: 'legacy-asn' }, dbPath).databases.map((d) => ({
+      ...d,
+      download: false
+    }))
+  });
   assert.equal(isLocalGeoReady(), true);
   assert.equal((await fetchGeoIP('8.8.8.8'))?.city, 'Second');
   assert.equal(hits.length, 0);

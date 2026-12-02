@@ -5,6 +5,9 @@ import { useTranslation } from "react-i18next";
 import { Lock } from "lucide-react";
 import type {  LogEntry  } from "../types";
 import { DomainIcon } from "./DomainIcon";
+import { getFlagEmoji } from "../../../utils/getFlagEmoji";
+import { formatCountryName } from "../../../utils/formatCountryName";
+import { parseLogDestGeo } from "../utils/destGeo";
 
 export interface LogsListProps {
   logs: LogEntry[];
@@ -23,7 +26,7 @@ export const LogsList: React.FC<LogsListProps> = ({
   prevLatestTimestamp,
   realtimeRefresh,
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   return (
     <div className="space-y-3 py-4">
@@ -32,6 +35,12 @@ export const LogsList: React.FC<LogsListProps> = ({
         const isEncrypted = (log.encrypt_version ?? 0) > 0 || Boolean(log.kem_key_id || log.encrypted_payload);
         const isEncryptedLocked = isEncrypted && (!log.domain || log.domain === "[Encrypted]");
         const isEncryptedUnlocked = isEncrypted && Boolean(log.domain && log.domain !== "[Encrypted]");
+        const dest = parseLogDestGeo(log);
+        const destLabel = dest
+          ? dest.isAnycast && (!dest.countryCode || dest.countryCode === "ANYCAST")
+            ? t("logs.anycastGlobalEdge", "Anycast / Global Edge")
+            : formatCountryName(dest.countryCode || "", i18n.language) || dest.country || dest.countryCode
+          : undefined;
 
         return (
           <Card
@@ -96,6 +105,22 @@ export const LogsList: React.FC<LogsListProps> = ({
               {log.latency ? `${log.latency}ms` : ""}
             </div>
           </div>
+          {dest && (destLabel || dest.isp || dest.flags.length > 0) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500">
+              {destLabel && (
+                <span className="inline-flex items-center gap-1">
+                  <span>{getFlagEmoji(dest.countryCode || (dest.isAnycast ? "ANYCAST" : undefined))}</span>
+                  <span>{destLabel}</span>
+                </span>
+              )}
+              {dest.isp && <span className="truncate max-w-44 opacity-80">· {dest.isp}</span>}
+              {dest.flags.slice(0, 3).map((f) => (
+                <Tag key={f.key} minimal round intent={f.intent} className="text-[9px] px-1.5 py-0 min-h-0">
+                  {t(f.labelKey, f.defaultLabel)}
+                </Tag>
+              ))}
+            </div>
+          )}
           {log.reason && (
             <div className="mt-1 text-[11px] text-gray-500 italic truncate" title={log.reason}>
               {log.reason}

@@ -1,5 +1,12 @@
 import { D1Database } from "@cloudflare/workers-types";
 import { LogAggregationModel, planRollupQuery, planHitRange } from "../aggregation";
+import {
+  destCountryCodeExpr,
+  destCountryNameExpr,
+  destIspExpr,
+  hasDestCountryExpr,
+  hasDestIspExpr
+} from "../geoSql";
 import { DestinationCountResult, ISPCountResult } from "./types";
 
 /**
@@ -30,24 +37,12 @@ export class LogDestinationAnalytics {
     accessPointId?: string,
     limit = 250
   ): Promise<DestinationCountResult[]> {
-    const destCodeExpr = `UPPER(CASE 
-            WHEN dest_country_code IS NOT NULL AND dest_country_code != '' THEN dest_country_code
-            WHEN dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' THEN json_extract(dest_geoip, '$.country_code')
-            ELSE ''
-          END)`;
-    const destNameExpr = `MAX(CASE 
-            WHEN dest_country IS NOT NULL AND dest_country != '' THEN dest_country
-            WHEN dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' THEN json_extract(dest_geoip, '$.country')
-            ELSE 'Unknown'
-          END)`;
+    const destCodeExpr = destCountryCodeExpr();
+    const destNameExpr = `MAX(${destCountryNameExpr()})`;
 
     const rawParts = (from: number, to: number) => {
       let where = `profile_id = ? AND timestamp >= ? AND timestamp <= ?
-          AND (
-            (dest_country_code IS NOT NULL AND dest_country_code != '')
-            OR
-            (dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' AND json_extract(dest_geoip, '$.country_code') IS NOT NULL AND json_extract(dest_geoip, '$.country_code') != '')
-          )`;
+          AND ${hasDestCountryExpr()}`;
       const params: (string | number)[] = [profileId, from, to];
       if (accessPointId) {
         where += " AND access_point_id = ?";
@@ -171,29 +166,17 @@ export class LogDestinationAnalytics {
   ): Promise<ISPCountResult[]> {
     let queryStr = `
       SELECT 
-        CASE 
-          WHEN dest_isp IS NOT NULL AND dest_isp != '' THEN dest_isp
-          WHEN dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' THEN json_extract(dest_geoip, '$.isp')
-          ELSE NULL 
-        END as name, 
+        ${destIspExpr()} as name, 
         COUNT(*) as count 
       FROM logs 
       WHERE profile_id = ? 
         AND timestamp >= ? 
         AND timestamp <= ? 
-        AND (
-          (dest_isp IS NOT NULL AND dest_isp != '')
-          OR
-          (dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' AND json_extract(dest_geoip, '$.isp') IS NOT NULL AND json_extract(dest_geoip, '$.isp') != '')
-        )
+        AND ${hasDestIspExpr()}
     `;
     const params: (string | number)[] = [profileId, since, until];
     if (countryCode) {
-      queryStr += ` AND UPPER(CASE 
-        WHEN dest_country_code IS NOT NULL AND dest_country_code != '' THEN dest_country_code
-        WHEN dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' THEN json_extract(dest_geoip, '$.country_code')
-        ELSE ''
-      END) = ?`;
+      queryStr += ` AND ${destCountryCodeExpr()} = ?`;
       params.push(countryCode.toUpperCase());
     }
     if (accessPointId) {

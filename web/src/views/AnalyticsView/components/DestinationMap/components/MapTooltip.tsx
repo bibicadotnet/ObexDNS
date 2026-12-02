@@ -2,8 +2,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 
-import { getProfileAnalytics } from "../../../../../services";
-import { localDb } from "../../../../../services/localDb";
+import { fetchDestinationIsps, type IspStat } from "../utils/fetchIsps";
 
 interface MapTooltipProps {
   name: string;
@@ -41,7 +40,7 @@ export const MapTooltip: React.FC<MapTooltipProps> = ({
   const { t } = useTranslation();
   const tooltipRef = useRef<HTMLDivElement>(null);
   const [coords, setCoords] = useState({ left: x, top: y - 10, alignBottom: false });
-  const [isps, setIsps] = useState<{ name: string; count: number }[]>([]);
+  const [isps, setIsps] = useState<IspStat[]>([]);
   const [loading, setLoading] = useState(false);
 
   const cacheRef = useRef(ispCache);
@@ -66,65 +65,22 @@ export const MapTooltip: React.FC<MapTooltipProps> = ({
 
     setLoading(true);
 
-    const nowTs = Math.floor(Date.now() / 1000);
-    let since: number;
-    let until = nowTs;
-    let queryParams = `?country_code=${countryCode}&range=${range}`;
-
-    if (range === "custom" && customRange.start && customRange.end) {
-      since = Math.floor(new Date(customRange.start).getTime() / 1000);
-      until = Math.floor(new Date(customRange.end).getTime() / 1000);
-      queryParams += `&start=${since}&end=${until}`;
-    } else {
-      switch (range) {
-        case "10m": since = nowTs - 600; break;
-        case "1h": since = nowTs - 3600; break;
-        case "24h": since = nowTs - 86400; break;
-        case "7d": since = nowTs - 604800; break;
-        case "30d": since = nowTs - 2592000; break;
-        default: since = nowTs - 3600; break;
-      }
-    }
-
-    if (accessPointId) {
-      queryParams += `&access_point_id=${accessPointId}`;
-    }
-
     let isMounted = true;
     const timer = setTimeout(async () => {
-      // 1. Fetch authoritative ISPs from server API first (full coverage across all queries)
       try {
-        const serverData: any = await getProfileAnalytics(profileId, "isps", queryParams);
-        const list = Array.isArray(serverData) ? serverData : [];
+        const list = await fetchDestinationIsps({
+          countryCode,
+          profileId,
+          range,
+          customRange,
+          accessPointId,
+        });
         if (list.length > 0) {
           onCacheIspRef.current(countryCode, list);
-          if (isMounted) {
-            setIsps(list);
-            setLoading(false);
-          }
-          return;
         }
-      } catch (serverErr) {
-        console.debug("[MapTooltip] Server ISP fetch failed, trying local DB fallback:", serverErr);
-      }
-
-      // 2. Fallback to Local-First SQLite query (for client-decrypted E2EE logs in OPFS or offline)
-      try {
-        const localIsps = await localDb.queryISPs({
-          profileId,
-          countryCode,
-          since,
-          until,
-          accessPointId: accessPointId || undefined,
-        });
-        if (localIsps && localIsps.length > 0) {
-          onCacheIspRef.current(countryCode, localIsps);
-          if (isMounted) {
-            setIsps(localIsps);
-          }
+        if (isMounted) {
+          setIsps(list);
         }
-      } catch (err) {
-        console.warn("[MapTooltip] Local SQLite ISP query failed:", err);
       } finally {
         if (isMounted) {
           setLoading(false);

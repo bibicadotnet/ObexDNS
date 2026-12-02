@@ -161,7 +161,7 @@ async function bootstrap(): Promise<void> {
   // Connection guard (country allow-list + rate limit). Must run before any server is created. No-op when both switches are off.
   await initGuard(env);
 
-  // Local GeoIP databases (MaxMind GeoLite2 City + ASN): loads the files on disk, downloads / updates in the background.
+  // Local GeoIP database (unified ip.mmdb or legacy GeoLite2 City + ASN): loads from disk and updates in the background.
   let geoIp: ReturnType<typeof initGeoIp> | null = null;
   try {
     geoIp = initGeoIp(env, config.dbPath);

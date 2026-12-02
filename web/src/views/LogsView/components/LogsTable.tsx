@@ -6,6 +6,8 @@ import { Lock } from "lucide-react";
 import type {  LogEntry  } from "../types";
 import { DomainIcon } from "./DomainIcon";
 import { getFlagEmoji } from "../../../utils/getFlagEmoji";
+import { formatCountryName } from "../../../utils/formatCountryName";
+import { parseLogDestGeo } from "../utils/destGeo";
 
 /** Which columns fit: "compact" drops Source and Reason, "medium" drops Reason, "full" shows everything. */
 export type LogsTableDensity = "compact" | "medium" | "full";
@@ -64,7 +66,7 @@ export const LogsTable: React.FC<LogsTableProps> = ({
   prevLatestTimestamp,
   realtimeRefresh,
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const onSelect = useCallback(
     (log: LogEntry) => {
@@ -120,8 +122,23 @@ export const LogsTable: React.FC<LogsTableProps> = ({
       key: "answer",
       header: t("logs.tableAnswer"),
       headerClassName: "w-36 md:w-44",
-      cellClassName: "truncate font-mono text-[11px] opacity-70",
-      render: (log: LogEntry): React.ReactNode => log.answer || "-",
+      cellClassName: "truncate font-mono text-[11px] opacity-80",
+      render: (log: LogEntry): React.ReactNode => {
+        if (!log.answer) return "-";
+        const dest = parseLogDestGeo(log);
+        if (!dest?.countryCode && !dest?.isAnycast) return log.answer;
+        const locLabel = dest.isAnycast && (!dest.countryCode || dest.countryCode === "ANYCAST")
+          ? t("logs.anycastGlobalEdge", "Anycast / Global Edge")
+          : formatCountryName(dest.countryCode || "", i18n.language) || dest.country || dest.countryCode;
+        const flagPart = dest.flags.length > 0 ? ` [${dest.flags.map((f) => t(f.labelKey, f.defaultLabel)).join(", ")}]` : "";
+        const titleText = [locLabel, dest.isp, flagPart].filter(Boolean).join(" · ");
+        return (
+          <div className="flex items-center gap-1.5 min-w-0" title={titleText}>
+            <span className="shrink-0 not-italic">{getFlagEmoji(dest.countryCode || (dest.isAnycast ? "ANYCAST" : undefined))}</span>
+            <span className="truncate">{log.answer}</span>
+          </div>
+        );
+      },
     },
     {
       key: "source",
@@ -171,7 +188,7 @@ export const LogsTable: React.FC<LogsTableProps> = ({
       cellClassName: "text-xs text-gray-500 italic truncate",
       render: (log: LogEntry): React.ReactNode => log.reason || "-",
     },
-  ], [t]);
+  ], [t, i18n.language]);
 
   // Hidden columns are removed (not just visually hidden) so the table never needs a horizontal scrollbar.
   const visibleColumns = useMemo(

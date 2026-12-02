@@ -118,17 +118,30 @@ export function handleQueryAnalytics(params: WorkerAnalyticsParams): WorkerAnaly
 
   // 6. Destinations
   const destinations: { country_code: string; country: string; count: number }[] = [];
+  const destCodeSql = `UPPER(COALESCE(
+    NULLIF(dest_country_code, ''),
+    NULLIF(json_extract(dest_geoip, '$.country_code'), ''),
+    CASE WHEN json_extract(dest_geoip, '$.anycast') = 1 THEN 'ANYCAST' ELSE NULL END
+  ))`;
+  const destCountrySql = `COALESCE(
+    NULLIF(dest_country, ''),
+    NULLIF(json_extract(dest_geoip, '$.country'), ''),
+    CASE WHEN json_extract(dest_geoip, '$.anycast') = 1 THEN 'Anycast' ELSE 'Unknown' END
+  )`;
   const destStmt = db.prepare(`
     SELECT 
-      UPPER(COALESCE(dest_country_code, json_extract(dest_geoip, '$.country_code'))) as country_code,
-      MAX(COALESCE(dest_country, json_extract(dest_geoip, '$.country'), 'Unknown')) as country,
+      ${destCodeSql} as country_code,
+      MAX(${destCountrySql}) as country,
       count(*) as count 
     FROM local_logs 
     WHERE ${baseWhere} 
       AND (
         (dest_country_code IS NOT NULL AND dest_country_code != '')
         OR
-        (dest_geoip IS NOT NULL AND json_extract(dest_geoip, '$.country_code') IS NOT NULL AND json_extract(dest_geoip, '$.country_code') != '')
+        (dest_geoip IS NOT NULL AND (
+          (json_extract(dest_geoip, '$.country_code') IS NOT NULL AND json_extract(dest_geoip, '$.country_code') != '')
+          OR json_extract(dest_geoip, '$.anycast') = 1
+        ))
       )
     GROUP BY country_code 
     ORDER BY count DESC 
@@ -175,9 +188,11 @@ export function handleQueryISPs(params: WorkerQueryParamsISPs): { name: string; 
   }
 
   if (countryCode) {
-    baseWhere += ` AND (
-      UPPER(COALESCE(dest_country_code, json_extract(dest_geoip, '$.country_code'))) = ?
-    )`;
+    baseWhere += ` AND UPPER(COALESCE(
+      NULLIF(dest_country_code, ''),
+      NULLIF(json_extract(dest_geoip, '$.country_code'), ''),
+      CASE WHEN json_extract(dest_geoip, '$.anycast') = 1 THEN 'ANYCAST' ELSE '' END
+    )) = ?`;
     baseBinds.push(countryCode.toUpperCase());
   }
 

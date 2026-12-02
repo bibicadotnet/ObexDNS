@@ -73,7 +73,7 @@ async function request(url: string, options: NetOptions, guard: ReturnType<typeo
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
       const hint =
-        res.status === 401 || res.status === 403
+        (res.status === 401 || res.status === 403) && options.accountId
           ? ' (check MAXMIND_ACCOUNT_ID / MAXMIND_LICENSE_KEY)'
           : res.status === 429
             ? ' (download limit reached)'

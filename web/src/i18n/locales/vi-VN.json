@@ -538,7 +538,13 @@
     "syncAlreadyUpToDate": "Bản ghi cục bộ đã là mới nhất",
     "syncFailed": "Đồng bộ bản ghi cục bộ thất bại",
     "syncStopped": "Đã dừng đồng bộ",
-    "stopSync": "Dừng đồng bộ"
+    "stopSync": "Dừng đồng bộ",
+    "anycastGlobalEdge": "Anycast / Mạng biên toàn cầu",
+    "anycastMapHint": "Lưu lượng Anycast / Global Edge được tách riêng khỏi tọa độ quốc gia",
+    "destinationBreakdown": "Phân bổ đích đến & Mạng biên",
+    "clickToInspectIsps": "Nhấn vào từng mục để xem nhà mạng / tổ chức hàng đầu",
+    "showAllDestinations": "Xem tất cả ({{count}})",
+    "showLess": "Thu gọn"
   },
   "logs": {
     "title": "Nhật ký truy vấn",
@@ -632,7 +638,21 @@
     "clearLogsConfirmDesc": "Bạn có chắc chắn muốn xóa toàn bộ nhật ký phân giải của cấu hình này không? Hành động này không thể hoàn tác.",
     "rotatedKeyNotificationDesc": "Theo quy tắc sử dụng một lần, khóa khôi phục cũ của bạn đã hết hạn và hệ thống đã tạo khóa khôi phục khẩn cấp 30 ký tự mới. Vui lòng sao chép và lưu trữ an toàn ngoại tuyến ngay lập tức; không thể xem lại sau khi đóng!",
     "enterRecoveryKeyPrompt": "Vui lòng nhập khóa khôi phục khẩn cấp 30 ký tự. Lưu ý: Theo quy tắc sử dụng một lần, khóa khôi phục sẽ tự động xoay vòng ngay sau khi xác minh thành công.",
-    "exportPartialEncryptedWarning": "Một số nhật ký đang ở trạng thái mã hóa và chưa được mở khóa; dữ liệu xuất có thể chứa nội dung chưa giải mã."
+    "exportPartialEncryptedWarning": "Một số nhật ký đang ở trạng thái mã hóa và chưa được mở khóa; dữ liệu xuất có thể chứa nội dung chưa giải mã.",
+    "anycastGlobalEdge": "Anycast / Mạng biên toàn cầu",
+    "anycastDesc": "Phân tán qua nhiều máy chủ biên trên toàn cầu",
+    "confidenceHigh": "Độ tin cậy cao",
+    "confidenceMedium": "Độ tin cậy trung bình",
+    "confidenceLow": "Độ tin cậy thấp",
+    "confidenceNone": "Toàn cầu / Anycast",
+    "flagAnycast": "Anycast",
+    "flagCdn": "CDN",
+    "flagHosting": "Hosting",
+    "flagVpn": "VPN",
+    "flagTor": "Tor",
+    "flagProxy": "Proxy",
+    "flagAnonymous": "Ẩn danh",
+    "flagSchool": "Trường học"
   },
   "filtering": {
     "title": "Danh sách bên ngoài",

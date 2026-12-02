@@ -2,6 +2,7 @@ import { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
 import { Env, ResolutionLog } from "../../types";
 import { discardPendingLogs } from "../../pipeline/logBatcher";
 import { bumpProfileGeneration, clearBlockLogMarksFor, clearDnsCacheFor } from "../../pipeline/cache";
+import { destCountryCodeExpr, destIspExpr } from "./geoSql";
 
 let logSeqCounter = 0;
 
@@ -189,19 +190,11 @@ export class LogCoreModel {
     params.push(options.until);
 
     if (options.dest_country) {
-      whereClauses.push(`UPPER(CASE 
-        WHEN l.dest_country_code IS NOT NULL AND l.dest_country_code != '' THEN l.dest_country_code
-        WHEN l.dest_geoip IS NOT NULL AND l.dest_geoip != '' AND l.dest_geoip LIKE '{%' THEN json_extract(l.dest_geoip, '$.country_code')
-        ELSE ''
-      END) = ?`);
+      whereClauses.push(`${destCountryCodeExpr("l")} = ?`);
       params.push(options.dest_country.toUpperCase());
     }
     if (options.isp) {
-      whereClauses.push(`(CASE 
-        WHEN l.dest_isp IS NOT NULL AND l.dest_isp != '' THEN l.dest_isp
-        WHEN l.dest_geoip IS NOT NULL AND l.dest_geoip != '' AND l.dest_geoip LIKE '{%' THEN json_extract(l.dest_geoip, '$.isp')
-        ELSE ''
-      END) = ?`);
+      whereClauses.push(`COALESCE(${destIspExpr("l")}, '') = ?`);
       params.push(options.isp);
     }
 

@@ -58,8 +58,15 @@ export function handleQueryLogs(params: WorkerQueryLogsParams): WorkerQueryResul
     binds.push(accessPointId);
   }
   if (destCountry) {
-    conditions.push('dest_country = ?');
-    binds.push(destCountry);
+    conditions.push(`(
+      UPPER(COALESCE(
+        NULLIF(dest_country_code, ''),
+        NULLIF(json_extract(dest_geoip, '$.country_code'), ''),
+        CASE WHEN json_extract(dest_geoip, '$.anycast') = 1 THEN 'ANYCAST' ELSE '' END
+      )) = UPPER(?)
+      OR dest_country = ?
+    )`);
+    binds.push(destCountry, destCountry);
   }
   if (isp) {
     conditions.push('dest_isp = ?');

@@ -32,7 +32,12 @@ export const DestCountryFilter: React.FC<DestCountryFilterProps> = ({
   // Map each country code to its localized name and search text
   const countryList = useMemo(() => {
     const lang = i18n.language;
-    return ALL_COUNTRY_CODES.map((code) => {
+    const anycastItem = {
+      code: "ANYCAST",
+      name: t("logs.anycastGlobalEdge", "Anycast / Global Edge"),
+      searchStr: `anycast global edge cdn ${t("logs.anycastGlobalEdge", "Anycast / Global Edge")}`.toLowerCase(),
+    };
+    const items = ALL_COUNTRY_CODES.map((code) => {
       const localized = formatCountryName(code, lang);
       const en = formatCountryName(code, "en");
       return {
@@ -41,7 +46,8 @@ export const DestCountryFilter: React.FC<DestCountryFilterProps> = ({
         searchStr: `${code} ${localized} ${en}`.toLowerCase(),
       };
     });
-  }, [i18n.language]);
+    return [anycastItem, ...items];
+  }, [i18n.language, t]);
 
   // Filter countries by code or name
   const filteredCountries = useMemo(() => {
@@ -110,7 +116,9 @@ export const DestCountryFilter: React.FC<DestCountryFilterProps> = ({
   );
 
   const selectedCountryName = destCountryFilter
-    ? `${getFlagEmoji(destCountryFilter)} ${formatCountryName(destCountryFilter, i18n.language) || destCountryFilter} (${destCountryFilter})`
+    ? destCountryFilter.toUpperCase() === "ANYCAST"
+      ? `${getFlagEmoji("ANYCAST")} ${t("logs.anycastGlobalEdge", "Anycast / Global Edge")}`
+      : `${getFlagEmoji(destCountryFilter)} ${formatCountryName(destCountryFilter, i18n.language) || destCountryFilter} (${destCountryFilter})`
     : t("logs.filterCountry", "Country");
 
   return (

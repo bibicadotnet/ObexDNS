@@ -9,6 +9,28 @@ import type { EncryptedPayload, SensitiveLogData } from "./types";
 import { fromBase64, deriveDekFromSharedSecret, decryptSensitiveLogDataWithDek } from "./crypto";
 import type { KeyStore } from "./keyStore";
 
+function resolveDecryptedDestGeo(data: SensitiveLogData, log: LogEntry) {
+  let destCountryCode = data.dest_country_code ?? log.dest_country_code;
+  let destCountry = data.dest_country ?? log.dest_country;
+  let destIsp = data.dest_isp ?? log.dest_isp;
+  const rawGeoJson = data.dest_geoip ?? log.dest_geoip;
+  if ((!destCountryCode || !destCountry || !destIsp) && rawGeoJson) {
+    try {
+      const parsed = JSON.parse(rawGeoJson);
+      if (!destCountryCode) {
+        if (parsed.country_code) destCountryCode = String(parsed.country_code).toUpperCase();
+        else if (parsed.anycast) destCountryCode = "ANYCAST";
+      }
+      if (!destCountry) {
+        if (parsed.country) destCountry = parsed.country;
+        else if (parsed.anycast) destCountry = "Anycast";
+      }
+      if (!destIsp && parsed.isp) destIsp = parsed.isp;
+    } catch {}
+  }
+  return { rawGeoJson, destCountryCode, destCountry, destIsp };
+}
+
 export class DecryptEngine {
   /** In-memory DEK cache: kem_key_id -> CryptoKey */
   private dekCache = new Map<string, CryptoKey>();
@@ -68,18 +90,7 @@ export class DecryptEngine {
         }
 
         const data = await decryptSensitiveLogDataWithDek(dek, log.encrypted_payload);
-        let destCountryCode = data.dest_country_code ?? log.dest_country_code;
-        let destCountry = data.dest_country ?? log.dest_country;
-        let destIsp = data.dest_isp ?? log.dest_isp;
-        const rawGeoJson = data.dest_geoip ?? log.dest_geoip;
-        if ((!destCountryCode || !destCountry) && rawGeoJson) {
-          try {
-            const parsed = JSON.parse(rawGeoJson);
-            if (!destCountryCode && parsed.country_code) destCountryCode = parsed.country_code.toUpperCase();
-            if (!destCountry && parsed.country) destCountry = parsed.country;
-            if (!destIsp && parsed.isp) destIsp = parsed.isp;
-          } catch {}
-        }
+        const { rawGeoJson, destCountryCode, destCountry, destIsp } = resolveDecryptedDestGeo(data, log);
 
         return {
           ...log,
@@ -147,18 +158,7 @@ export class DecryptEngine {
         );
 
         const data: SensitiveLogData = JSON.parse(new TextDecoder().decode(decryptedBytes));
-        let destCountryCode = data.dest_country_code ?? log.dest_country_code;
-        let destCountry = data.dest_country ?? log.dest_country;
-        let destIsp = data.dest_isp ?? log.dest_isp;
-        const rawGeoJson = data.dest_geoip ?? log.dest_geoip;
-        if ((!destCountryCode || !destCountry) && rawGeoJson) {
-          try {
-            const parsed = JSON.parse(rawGeoJson);
-            if (!destCountryCode && parsed.country_code) destCountryCode = parsed.country_code.toUpperCase();
-            if (!destCountry && parsed.country) destCountry = parsed.country;
-            if (!destIsp && parsed.isp) destIsp = parsed.isp;
-          } catch {}
-        }
+        const { rawGeoJson, destCountryCode, destCountry, destIsp } = resolveDecryptedDestGeo(data, log);
 
         return {
           ...log,

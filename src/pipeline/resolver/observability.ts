@@ -88,11 +88,22 @@ export function recordSuccessAndCache(
           firstIp ? fetchGeoIP(firstIp).catch(() => null) : Promise.resolve(null)
         ]);
 
-        // Remember the destination country on the cache entry so later cache hits
+        // Remember the destination country (or ANYCAST sentinel) on the cache entry so later cache hits
         // can be counted into the destination rollups without another GeoIP lookup.
-        if (cacheEntry && destGeo?.country_code) {
-          cacheEntry.destCountryCode = destGeo.country_code.toUpperCase();
-          cacheEntry.destCountry = destGeo.country || null;
+        const destCountryCode = destGeo?.country_code
+          ? destGeo.country_code.toUpperCase()
+          : destGeo?.anycast
+            ? "ANYCAST"
+            : null;
+        const destCountry = destGeo?.country_code
+          ? (destGeo.country || destGeo.country_code.toUpperCase())
+          : destGeo?.anycast
+            ? "Anycast"
+            : null;
+
+        if (cacheEntry && destCountryCode) {
+          cacheEntry.destCountryCode = destCountryCode;
+          cacheEntry.destCountry = destCountry;
         }
 
         enqueueLog(
@@ -108,8 +119,8 @@ export function recordSuccessAndCache(
             reason: effectiveReason,
             answer: parsedAnswers.map((a) => a.data).join(", "),
             dest_geoip: destGeo ? JSON.stringify(destGeo) : "",
-            dest_country_code: destGeo?.country_code ? destGeo.country_code.toUpperCase() : null,
-            dest_country: destGeo?.country || null,
+            dest_country_code: destCountryCode,
+            dest_country: destCountry,
             dest_isp: destGeo?.isp || null,
             upstream: rawUpstreamUrl,
             latency,

@@ -1,6 +1,19 @@
 import { cacheUtils } from "./cache";
 import { isPublicInternetIP } from "./validator";
 
+export interface GeoIPProxyFlags {
+  is_proxy?: boolean;
+  is_vpn?: boolean;
+  is_tor?: boolean;
+  is_hosting?: boolean;
+  is_cdn?: boolean;
+  is_anycast?: boolean;
+  is_school?: boolean;
+  is_anonymous?: boolean;
+}
+
+export type GeoIPConfidence = "high" | "medium" | "low" | "none";
+
 export interface GeoIP {
   country: string;
   country_code: string;
@@ -9,7 +22,14 @@ export interface GeoIP {
   org?: string;
   region?: string;
   as?: string;
+  as_domain?: string;
   timezone?: string;
+  continent_code?: string;
+  latitude?: number;
+  longitude?: number;
+  confidence?: GeoIPConfidence;
+  anycast?: boolean;
+  proxy?: GeoIPProxyFlags;
 }
 
 /**

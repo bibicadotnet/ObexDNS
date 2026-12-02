@@ -302,6 +302,9 @@ export async function getDomainGeoLocation(domain: string): Promise<string> {
         const loc = parts.join(", ");
         if (loc) return `${loc}${flag}`;
       }
+      if (data.success && data.anycast) {
+        return "Anycast 🌐";
+      }
       // The server answers from its local GeoIP databases: do not ask a third party from the browser.
       if (data.local) return "";
     }

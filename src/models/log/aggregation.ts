@@ -1,6 +1,7 @@
 import { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
 import { SystemSettingsModel } from "../systemSettings";
 import { ResolutionLog } from "../../types";
+import { destCountryCodeExpr, destCountryNameExpr, hasDestCountryExpr } from "./geoSql";
 
 /** One pre-aggregated hourly_rollups row delta (added to the stored count on conflict). */
 export interface RollupItem {
@@ -330,14 +331,19 @@ export class LogAggregationModel {
         }
       }
 
-      // 4. Destination country metric (for geo destination analytics)
+      // 4. Destination country (or ANYCAST sentinel) metric (for geo destination analytics)
       let destCode = log.dest_country_code || '';
       let destCountry = log.dest_country || '';
       if (!destCode && log.dest_geoip && log.dest_geoip.startsWith('{')) {
         try {
           const parsed = JSON.parse(log.dest_geoip);
-          destCode = parsed.country_code || '';
-          destCountry = parsed.country || '';
+          if (parsed.country_code) {
+            destCode = parsed.country_code;
+            destCountry = parsed.country || destCountry;
+          } else if (parsed.anycast) {
+            destCode = 'ANYCAST';
+            destCountry = 'Anycast';
+          }
         } catch {}
       }
       if (destCode) {
@@ -534,31 +540,15 @@ export class LogAggregationModel {
                 ?,
                 'dest',
                 (timestamp / 3600) * 3600 AS hour_timestamp,
-                UPPER(CASE 
-                  WHEN dest_country_code IS NOT NULL AND dest_country_code != '' THEN dest_country_code
-                  WHEN dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' THEN json_extract(dest_geoip, '$.country_code')
-                  ELSE ''
-                END) AS key,
-                MAX(CASE 
-                  WHEN dest_country IS NOT NULL AND dest_country != '' THEN dest_country
-                  WHEN dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' THEN json_extract(dest_geoip, '$.country')
-                  ELSE 'Unknown'
-                END) AS sub_key,
+                ${destCountryCodeExpr()} AS key,
+                MAX(${destCountryNameExpr()}) AS sub_key,
                 COALESCE(access_point_id, '') AS access_point_id,
                 COUNT(*) AS count
             FROM logs
             WHERE profile_id = ? AND timestamp >= ? AND timestamp < ?
-              AND (
-                (dest_country_code IS NOT NULL AND dest_country_code != '')
-                OR
-                (dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' AND json_extract(dest_geoip, '$.country_code') IS NOT NULL AND json_extract(dest_geoip, '$.country_code') != '')
-              )
-            GROUP BY (timestamp / 3600) * 3600, 
-                     UPPER(CASE 
-                       WHEN dest_country_code IS NOT NULL AND dest_country_code != '' THEN dest_country_code
-                       WHEN dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' THEN json_extract(dest_geoip, '$.country_code')
-                       ELSE ''
-                     END),
+              AND ${hasDestCountryExpr()}
+            GROUP BY (timestamp / 3600) * 3600,
+                     ${destCountryCodeExpr()},
                      COALESCE(access_point_id, '')
             ON CONFLICT (profile_id, metric_type, hour_timestamp, key, sub_key, access_point_id)
             DO UPDATE SET count = count + excluded.count

@@ -1,5 +1,6 @@
 import { D1Database } from "@cloudflare/workers-types";
 import { LogAggregationModel, planRollupQuery, planHitRange } from "../aggregation";
+import { destCountryCodeExpr, destIspExpr } from "../geoSql";
 import { ActionCountResult, TimeSeriesTrendPoint } from "./types";
 
 const SAFE_INTERVALS = new Set([
@@ -173,19 +174,11 @@ export class LogTrafficAnalytics {
       params.push(status);
     }
     if (destCountry) {
-      queryStr += ` AND UPPER(CASE 
-          WHEN dest_country_code IS NOT NULL AND dest_country_code != '' THEN dest_country_code
-          WHEN dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' THEN json_extract(dest_geoip, '$.country_code')
-          ELSE ''
-        END) = ?`;
+      queryStr += ` AND ${destCountryCodeExpr()} = ?`;
       params.push(destCountry.toUpperCase());
     }
     if (isp) {
-      queryStr += ` AND (CASE 
-          WHEN dest_isp IS NOT NULL AND dest_isp != '' THEN dest_isp
-          WHEN dest_geoip IS NOT NULL AND dest_geoip != '' AND dest_geoip LIKE '{%' THEN json_extract(dest_geoip, '$.isp')
-          ELSE ''
-        END) = ?`;
+      queryStr += ` AND COALESCE(${destIspExpr()}, '') = ?`;
       params.push(isp);
     }
     queryStr += " GROUP BY action";
