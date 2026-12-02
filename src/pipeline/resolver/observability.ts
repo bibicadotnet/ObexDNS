@@ -2,6 +2,13 @@ import { Context, DNSQuery, ProfileSettings, ResolutionResult } from "../../type
 import { fetchGeoIP, resolveClientGeoCountry, type GeoIP } from "../../utils/geoip";
 import { isFailureReply } from "../../utils/dns";
 import { createThrottledWarn } from "../../utils/throttledWarn";
+import {
+  isServerClientIp,
+  isServerDestination,
+  maskAnswerText,
+  matchesServerDomain,
+  resolveServerIdentity
+} from "../../utils/serverIdentity";
 import { dnsCache, getProfileGeneration } from "../cache";
 import { enqueueLog, shouldLogQuery, isLogPolicyEnabled } from "../logBatcher";
 import { UpstreamHttpError, ParsedDNSAnswerRecord } from "./types";
@@ -79,29 +86,56 @@ export function recordSuccessAndCache(
   context.ctx.waitUntil(
     (async () => {
       try {
+        const rawAnswerStr = parsedAnswers.map((a) => a.data).join(", ");
         const firstIp = parsedAnswers.find(
           (a) => a.type === "A" || a.type === "AAAA"
         )?.data;
 
-        // Resolve client and destination GeoIP concurrently; never let GeoIP failure drop the log.
-        const [clientCountry, destGeo] = await Promise.all([
-          resolveClientGeoCountry(request, clientIp).catch(() => "UNKNOWN"),
-          firstIp ? fetchGeoIP(firstIp).catch(() => null) : Promise.resolve(null)
+        const serverIdentity = context.env?.SERVERFULL_LOCATION?.trim()
+          ? await resolveServerIdentity(context.env).catch(() => null)
+          : null;
+        const maskDest = Boolean(
+          serverIdentity && isServerDestination(query.name, rawAnswerStr, serverIdentity)
+        );
+        const maskClient = Boolean(
+          serverIdentity && isServerClientIp(clientIp, serverIdentity)
+        );
+
+        // Resolve client and destination GeoIP concurrently; skip lookups already masked by SERVERFULL_LOCATION.
+        const [clientCountryRaw, destGeo] = await Promise.all([
+          maskClient
+            ? Promise.resolve(serverIdentity!.location.countryCode || "UNKNOWN")
+            : resolveClientGeoCountry(request, clientIp).catch(() => "UNKNOWN"),
+          maskDest || !firstIp
+            ? Promise.resolve(null)
+            : fetchGeoIP(firstIp).catch(() => null)
         ]);
 
-        // Remember the destination country (or ANYCAST sentinel) on the cache entry so later cache hits
-        // can be counted into the destination rollups without another GeoIP lookup.
-        const destCountryCode = destGeo?.country_code
-          ? destGeo.country_code.toUpperCase()
-          : destGeo?.anycast
-            ? "ANYCAST"
-            : null;
-        const destCountry = destGeo?.country_code
-          ? (destGeo.country || destGeo.country_code.toUpperCase())
-          : destGeo?.anycast
-            ? "Anycast"
-            : null;
-        const destIsp = destGeo?.isp || destGeo?.org || null;
+        const destCountryCode = maskDest
+          ? (serverIdentity!.location.countryCode || null)
+          : destGeo?.country_code
+            ? destGeo.country_code.toUpperCase()
+            : destGeo?.anycast
+              ? "ANYCAST"
+              : null;
+        const destCountry = maskDest
+          ? (serverIdentity!.location.country || serverIdentity!.location.label || null)
+          : destGeo?.country_code
+            ? (destGeo.country || destGeo.country_code.toUpperCase())
+            : destGeo?.anycast
+              ? "Anycast"
+              : null;
+        const destIsp = maskDest
+          ? serverIdentity!.location.label
+          : destGeo?.isp || destGeo?.org || null;
+
+        const loggedAnswer = maskDest
+          ? maskAnswerText(
+              rawAnswerStr,
+              serverIdentity!,
+              matchesServerDomain(query.name, serverIdentity!.domains)
+            )
+          : rawAnswerStr;
 
         if (cacheEntry) {
           if (destCountryCode) {
@@ -118,14 +152,14 @@ export function recordSuccessAndCache(
             profile_id: context.profileId,
             access_point_id: context.accessPointId,
             timestamp,
-            client_ip: clientIp,
-            geo_country: clientCountry,
+            client_ip: maskClient ? serverIdentity!.location.label : clientIp,
+            geo_country: clientCountryRaw,
             domain: query.name,
             record_type: query.type,
             action,
             reason: effectiveReason,
-            answer: parsedAnswers.map((a) => a.data).join(", "),
-            dest_geoip: serializeSlimDestGeo(destGeo),
+            answer: loggedAnswer,
+            dest_geoip: maskDest ? "" : serializeSlimDestGeo(destGeo),
             dest_country_code: destCountryCode,
             dest_country: destCountry,
             dest_isp: destIsp,
@@ -257,13 +291,19 @@ export function recordFailure(
   if (!context.noLog && shouldLogQuery(settings, "FAIL")) context.ctx.waitUntil(
     (async () => {
       try {
-        const clientCountry = await resolveClientGeoCountry(request, clientIp).catch(() => "UNKNOWN");
+        const serverIdentity = context.env?.SERVERFULL_LOCATION?.trim()
+          ? await resolveServerIdentity(context.env).catch(() => null)
+          : null;
+        const maskClient = Boolean(serverIdentity && isServerClientIp(clientIp, serverIdentity));
+        const clientCountry = maskClient
+          ? (serverIdentity!.location.countryCode || "UNKNOWN")
+          : await resolveClientGeoCountry(request, clientIp).catch(() => "UNKNOWN");
         enqueueLog(
           {
             profile_id: context.profileId,
             access_point_id: context.accessPointId,
             timestamp: Math.floor(failNowMs / 1000),
-            client_ip: clientIp,
+            client_ip: maskClient ? serverIdentity!.location.label : clientIp,
             geo_country: clientCountry,
             domain: query.name,
             record_type: query.type,

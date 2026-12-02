@@ -1,10 +1,9 @@
 /**
  * @file index.ts
- * @description Local GeoIP for Serverfull mode: loads either the unified `ip.mmdb` (from mmdb.bibica.net)
- * or legacy MaxMind GeoLite2 City + ASN databases, registers them as the lookup source of utils/geoip.ts
- * and keeps them up to date in the background.
+ * @description Local GeoIP for Serverfull mode: loads the unified `ip.mmdb` (from mmdb.bibica.net),
+ * registers it as the lookup source of utils/geoip.ts, and keeps it up to date in the background.
  *
- * - Startup never waits for the network. Until the local database(s) are loaded, external providers keep being used.
+ * - Startup never waits for the network. Until `ip.mmdb` is loaded, external providers keep being used.
  * - Every check downloads the small .sha256 first and stops when it matches the database in use.
  * - A new database is downloaded, verified, unpacked and test-opened next to the old one, then renamed over it.
  *   Any failure keeps the old file and is retried later. Nothing here throws into the server.
@@ -29,8 +28,6 @@ import { BlockPool, MmdbReader } from './mmdb';
 const LOOKUP_CACHE_MAX = 4096;
 const NULL_GEO = Symbol('null_geo');
 
-/** MaxMind's licence requires replacing GeoLite2 data within 30 days of a newer release. */
-const STALE_AFTER_DAYS = 30;
 /** A new database smaller than this fraction of the current one is rejected. */
 const MIN_SIZE_RATIO = 0.5;
 const VALIDATION_IPS = ['1.1.1.1', '8.8.8.8', '2606:4700:4700::1111'];
@@ -104,15 +101,11 @@ function buildDate(reader: MmdbReader): string {
   return new Date(reader.metadata.buildEpoch * 1000).toISOString().slice(0, 10);
 }
 
-function assertType(reader: MmdbReader, source: GeoIpDbSource): void {
+function assertType(reader: MmdbReader): void {
   const dbType = reader.metadata.databaseType;
-  if (source.type === 'Merged') {
-    const ok = dbType.includes('Merged-IP') || (dbType.includes('City') && dbType.includes('ASN'));
-    if (!ok) throw new Error(`expected a merged City+ASN database, got "${dbType}"`);
-    return;
-  }
-  if (!dbType.includes(source.type)) {
-    throw new Error(`expected a ${source.type} database, got "${dbType}"`);
+  const ok = dbType.includes('Merged-IP') || (dbType.includes('City') && dbType.includes('ASN'));
+  if (!ok) {
+    throw new Error(`expected a unified GeoIP (Merged-IP) database, got "${dbType}"`);
   }
 }
 
@@ -128,7 +121,7 @@ function isDirectMmdbUrl(url: string): boolean {
 function validateDatabase(file: string, source: GeoIpDbSource, currentSize: number): void {
   const reader = MmdbReader.open(file, new BlockPool(16));
   try {
-    assertType(reader, source);
+    assertType(reader);
     const minBytes = Math.max(source.minBytes, Math.floor(currentSize * MIN_SIZE_RATIO));
     if (reader.fileSize < minBytes) throw new Error(`database is too small (${reader.fileSize} bytes, expected at least ${minBytes})`);
     for (const ip of VALIDATION_IPS) reader.lookup(ip);
@@ -168,26 +161,20 @@ function applyCityDetails(reader: MmdbReader, at: number, geo: GeoIP): void {
   }
 }
 
-function applyLegacyCountry(reader: MmdbReader, at: number, geo: GeoIP): void {
+function applyFallbackCountry(reader: MmdbReader, at: number, geo: GeoIP): void {
   const text = (keys: Array<string | number>): string | undefined => nonEmptyStr(reader.get(at, keys));
-  // Some addresses (e.g. anycast) only carry the country the block is registered in.
-  let key = 'country';
-  let code = text([key, 'iso_code']);
-  if (!code) {
-    key = 'registered_country';
-    code = text([key, 'iso_code']);
-  }
+  const code = text(['country', 'iso_code']);
   if (code) {
     geo.country_code = code.toUpperCase();
-    geo.country = text([key, 'names', 'en']) ?? countryNameEn(geo.country_code);
+    geo.country = text(['country', 'names', 'en']) ?? countryNameEn(geo.country_code);
   }
   const cont = text(['continent', 'code']);
   if (cont) geo.continent_code = cont.toUpperCase();
   applyCityDetails(reader, at, geo);
 }
 
-function applyAsnDetails(reader: MmdbReader, at: number, geo: GeoIP, allowNested: boolean): void {
-  const nested = allowNested ? reader.get(at, ['asn']) : undefined;
+function applyAsnDetails(reader: MmdbReader, at: number, geo: GeoIP): void {
+  const nested = reader.get(at, ['asn']);
   const src = nested && typeof nested === 'object' && !Array.isArray(nested)
     ? (nested as Record<string, unknown>)
     : undefined;
@@ -241,8 +228,7 @@ function lookupUnified(reader: MmdbReader, ip: string): GeoIP | null {
         geo.country = text(['country', 'names', 'en']) ?? countryNameEn(resolvedCode);
         applyCityDetails(reader, at, geo);
       } else {
-        // When `resolved` overrides MaxMind (e.g. IPinfo says SG while MaxMind says US),
-        // derive the country name from `resolvedCode` and avoid mixing MaxMind's disagreeing city/coords.
+        // When `resolved` overrides the underlying MMDB country, keep consistent metadata.
         geo.country = countryNameEn(resolvedCode);
       }
     } else if (!isAnycast) {
@@ -251,10 +237,10 @@ function lookupUnified(reader: MmdbReader, ip: string): GeoIP | null {
     }
   } else {
     if (proxyFlags?.is_anycast) geo.anycast = true;
-    applyLegacyCountry(reader, at, geo);
+    applyFallbackCountry(reader, at, geo);
   }
 
-  applyAsnDetails(reader, at, geo, true);
+  applyAsnDetails(reader, at, geo);
   return geo.country_code || geo.anycast || geo.org || geo.as ? geo : null;
 }
 
@@ -271,14 +257,12 @@ function lookupUnifiedCountry(reader: MmdbReader, ip: string): string | null {
     return resolvedCode || null;
   }
 
-  const code =
-    nonEmptyStr(reader.get(at, ['country', 'iso_code'])) ??
-    nonEmptyStr(reader.get(at, ['registered_country', 'iso_code']));
+  const code = nonEmptyStr(reader.get(at, ['country', 'iso_code']));
   return code ? code.toUpperCase() : null;
 }
 
 /**
- * Loads the databases found on disk and starts the background updates. Synchronous and cheap (metadata only).
+ * Loads the unified `ip.mmdb` found on disk and starts background updates. Synchronous and cheap (metadata only).
  *
  * @param dbPath - SQLite database path; the default GeoIP directory sits next to it.
  */
@@ -291,9 +275,8 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
     checksumFile: path.join(config.dataDir, `${source.name}.sha256`),
     reader: null
   }));
-  const merged = databases.find((d) => d.source.type === 'Merged');
-  const city = databases.find((d) => d.source.type === 'City');
-  const asn = databases.find((d) => d.source.type === 'ASN');
+  const db = databases[0];
+  const dbLabel = db ? `${db.source.name}.mmdb` : 'ip.mmdb';
   const updatable = databases.filter((d) => d.source.download);
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -308,10 +291,10 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
     countryCache.clear();
   };
 
-  const open = (db: Database): MmdbReader => {
-    const reader = MmdbReader.open(db.file, pool);
+  const open = (target: Database): MmdbReader => {
+    const reader = MmdbReader.open(target.file, pool);
     try {
-      assertType(reader, db.source);
+      assertType(reader);
     } catch (err) {
       reader.close();
       throw err;
@@ -319,8 +302,7 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
     return reader;
   };
 
-  const isReady = (): boolean =>
-    merged ? merged.reader !== null : Boolean(city?.reader && asn?.reader);
+  const isReady = (): boolean => Boolean(db?.reader);
 
   const lookup = (ip: string): GeoIP | null => {
     const cached = lookupCache.get(ip);
@@ -328,30 +310,11 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
       return cached === NULL_GEO ? null : cached;
     }
 
+    const reader = db?.reader;
+    if (!reader) return null;
+
     try {
-      let result: GeoIP | null = null;
-      if (merged) {
-        if (!merged.reader) return null;
-        result = lookupUnified(merged.reader, ip);
-      } else {
-        const cityDb = city?.reader;
-        const asnDb = asn?.reader;
-        if (!cityDb || !asnDb) return null;
-
-        const geo: GeoIP = { country: '', country_code: '' };
-        const c = cityDb.find(ip);
-        if (c !== null) {
-          applyLegacyCountry(cityDb, c, geo);
-        }
-
-        const a = asnDb.find(ip);
-        if (a !== null) {
-          applyAsnDetails(asnDb, a, geo, false);
-        }
-
-        result = geo.country_code || geo.org || geo.as ? geo : null;
-      }
-
+      const result = lookupUnified(reader, ip);
       lookupCache.set(ip, result ?? NULL_GEO);
       return result;
     } catch (err) {
@@ -373,22 +336,11 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
       return cachedCountry || null;
     }
 
+    const reader = db?.reader;
+    if (!reader) return null;
+
     try {
-      let code: string | null = null;
-      if (merged) {
-        if (!merged.reader) return null;
-        code = lookupUnifiedCountry(merged.reader, ip);
-      } else {
-        const cityDb = city?.reader;
-        if (!cityDb || !asn?.reader) return null;
-        const at = cityDb.find(ip);
-        if (at !== null) {
-          const rawCode =
-            nonEmptyStr(cityDb.get(at, ['country', 'iso_code'])) ??
-            nonEmptyStr(cityDb.get(at, ['registered_country', 'iso_code']));
-          code = rawCode ? rawCode.toUpperCase() : null;
-        }
-      }
+      const code = lookupUnifiedCountry(reader, ip);
       countryCache.set(ip, code || '');
       return code;
     } catch (err) {
@@ -432,13 +384,13 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
     old?.close(true); // frees the replaced file in the background
   };
 
-  const updateOne = async (db: Database): Promise<void> => {
-    const { name, url } = db.source;
+  const updateOne = async (target: Database): Promise<void> => {
+    const { name, url } = target.source;
     const checksumUrl = `${url}.sha256`;
     const expected = await fetchChecksum(checksumUrl, config, abort.signal);
-    if (db.reader && readText(db.checksumFile) === expected) {
+    if (target.reader && readText(target.checksumFile) === expected) {
       const now = new Date();
-      fs.utimesSync(db.checksumFile, now, now); // time of the last successful check
+      fs.utimesSync(target.checksumFile, now, now); // time of the last successful check
       return;
     }
 
@@ -449,7 +401,7 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
     );
     const workDir = path.join(config.dataDir, `${name}.tmp.${process.pid}`);
     try {
-      console.log(`[GeoIP] Downloading ${name}...`);
+      console.log(`[GeoIP] Downloading GeoIP database (${name}.mmdb)...`);
       const actual = await downloadFile(url, downloadDest, config, abort.signal);
       if (actual !== expected) throw new Error('SHA-256 mismatch');
 
@@ -463,46 +415,45 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
         mmdbFile = extracted;
       }
 
-      validateDatabase(mmdbFile, db.source, db.reader?.fileSize ?? 0);
+      validateDatabase(mmdbFile, target.source, target.reader?.fileSize ?? 0);
       if (abort.signal.aborted) throw new Error('aborted');
       const wasReady = isReady();
-      await install(db, mmdbFile);
-      const tmp = `${db.checksumFile}.tmp`;
+      await install(target, mmdbFile);
+      const tmp = `${target.checksumFile}.tmp`;
       fs.writeFileSync(tmp, `${expected}\n`);
-      fs.renameSync(tmp, db.checksumFile);
-      console.log(`[GeoIP] ${name} updated (built ${buildDate(db.reader!)}, ${(db.reader!.fileSize / 1048576).toFixed(1)} MB).`);
-      if (!wasReady && isReady()) console.log('[GeoIP] Local database ready: lookups no longer use external providers.');
+      fs.renameSync(tmp, target.checksumFile);
+      console.log(
+        `[GeoIP] GeoIP database updated (${name}.mmdb, built ${buildDate(target.reader!)}, ${(target.reader!.fileSize / 1048576).toFixed(1)} MB).`
+      );
+      if (!wasReady && isReady()) {
+        console.log(
+          `[GeoIP] Local GeoIP database (${name}.mmdb) is ready: all GeoIP lookups now run locally (external providers disabled).`
+        );
+      }
     } finally {
       await fs.promises.rm(downloadDest, { force: true });
       await fs.promises.rm(workDir, { recursive: true, force: true });
     }
   };
 
-  /** One pass over the databases, one after the other to keep the load low. */
+  /** Runs an update check pass for the unified GeoIP database. */
   const runPass = async (): Promise<boolean> => {
     let ok = true;
-    for (const db of updatable) {
+    for (const target of updatable) {
       if (abort.signal.aborted) return false;
       try {
         fs.mkdirSync(config.dataDir, { recursive: true });
-        await updateOne(db);
+        await updateOne(target);
       } catch (err) {
         if (abort.signal.aborted) return false;
         ok = false;
         const willRetrySoon = retryCount < config.syncMaxRetries;
         console.warn(
-          `[GeoIP] ${db.source.name} update failed: ${errorText(err)}. ${db.reader ? 'Keeping the current database. ' : ''}` +
+          `[GeoIP] GeoIP database (${target.source.name}.mmdb) update failed: ${errorText(err)}. ${target.reader ? 'Keeping the current database. ' : ''}` +
             (willRetrySoon
               ? `Retrying in ${config.syncRetryMinutes} min (${retryCount + 1}/${config.syncMaxRetries}).`
               : `Max retries (${config.syncMaxRetries}) reached; next check in ${config.syncIntervalHours} h.`)
         );
-        if (
-          db.reader &&
-          db.reader.metadata.databaseType.includes('GeoLite2') &&
-          Date.now() / 1000 - db.reader.metadata.buildEpoch > STALE_AFTER_DAYS * 86400
-        ) {
-          console.warn(`[GeoIP] ${db.source.name} was built on ${buildDate(db.reader)}: MaxMind's licence requires data newer than ${STALE_AFTER_DAYS} days.`);
-        }
       }
     }
     return ok;
@@ -569,7 +520,7 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
   // Leftovers of a download interrupted by a restart.
   try {
     for (const entry of fs.readdirSync(config.dataDir)) {
-      if (/^(?:ip|GeoLite2-(?:City|ASN))\.(download|tmp)\./.test(entry)) {
+      if (/^ip\.(download|tmp)\./.test(entry)) {
         fs.rmSync(path.join(config.dataDir, entry), { recursive: true, force: true });
       }
     }
@@ -577,26 +528,33 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
     /* directory not there yet */
   }
 
-  for (const db of databases) {
-    if (!fs.existsSync(db.file)) continue;
+  for (const target of databases) {
+    if (!fs.existsSync(target.file)) continue;
     try {
-      db.reader = open(db);
-      console.log(`[GeoIP] Loaded ${db.source.name} (built ${buildDate(db.reader)}).`);
+      target.reader = open(target);
+      console.log(`[GeoIP] Loaded local GeoIP database (${target.source.name}.mmdb, built ${buildDate(target.reader)}).`);
     } catch (err) {
-      console.warn(`[GeoIP] Ignoring ${db.file}: ${errorText(err)}`);
+      console.warn(`[GeoIP] Ignoring invalid GeoIP database ${target.file}: ${errorText(err)}`);
     }
   }
   setLocalGeoProvider({ isReady, lookup, lookupCountry });
 
   if (updatable.length === 0) {
-    if (isReady()) console.log('[GeoIP] Using the local database(s). Auto-update is disabled.');
-    else console.log('[GeoIP] Local databases not configured: using external providers.');
+    if (isReady()) {
+      console.log(`[GeoIP] Using local GeoIP database (${dbLabel}). Auto-update is disabled.`);
+    } else {
+      console.log(`[GeoIP] Local GeoIP database (${dbLabel}) is not configured: using external GeoIP providers.`);
+    }
   } else {
-    if (!isReady()) console.log('[GeoIP] Local database not ready yet: external providers are used until the download completes.');
+    if (!isReady()) {
+      console.log(
+        `[GeoIP] Local GeoIP database (${dbLabel}) not ready yet: using external GeoIP providers until download completes.`
+      );
+    }
     // Next check: one interval after the oldest successful one; immediately when something is missing.
-    const lastChecks = updatable.map((db) => {
+    const lastChecks = updatable.map((target) => {
       try {
-        return db.reader ? fs.statSync(db.checksumFile).mtimeMs : 0;
+        return target.reader ? fs.statSync(target.checksumFile).mtimeMs : 0;
       } catch {
         return 0;
       }

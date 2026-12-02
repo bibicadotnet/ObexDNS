@@ -632,7 +632,6 @@
     "scrollToTop": "Top",
     "clearLogsConfirmDesc": "Are you sure you want to clear all resolution logs for this profile? This action cannot be undone.",
     "anycastGlobalEdge": "Anycast / Global Edge",
-    "anycastDesc": "Distributed across multiple edge locations worldwide",
     "flagAnycast": "Anycast",
     "flagCdn": "CDN",
     "flagHosting": "Hosting",

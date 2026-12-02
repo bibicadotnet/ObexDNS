@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { Section, SectionCard, Spinner, PopoverNext, Tag, Tooltip } from "@blueprintjs/core";
-import { Activity, ShieldCheck, Server, RotateCw, User, Copy, Check, Terminal } from "lucide-react";
+import { Section, SectionCard, Spinner, PopoverNext, Tag } from "@blueprintjs/core";
+import { Activity, ShieldCheck, Server, RotateCw, User, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import clsx from "clsx";
 import type { ClientInfo } from "../types";
@@ -10,6 +10,7 @@ import { getFlagEmoji } from "../../../utils/getFlagEmoji";
 import { formatCountryName } from "../../../utils/formatCountryName";
 import { isDummyOrPlaceholderDomain } from "../../../services";
 import { GeoDetailsPanel } from "../../../components/GeoDetailsPanel";
+import { CopyButton } from "../../../components/CopyButton";
 import {
   parseGeoFromApiResponse,
   parseGeoFromClientInfo,
@@ -60,7 +61,6 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
   const { isServerfull } = useDeploymentMode();
   const [activeTab, setActiveTab] = useState<"user" | "server">("user");
   const [isTraceOpen, setIsTraceOpen] = useState(false);
-  const [copiedConfigured, setCopiedConfigured] = useState(false);
 
   const userGeo = parseGeoFromClientInfo(clientInfo);
   const userDisplay = resolveGeoDisplay({
@@ -92,11 +92,10 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
   const resolvedDomain = validDotDomain || serverInfo?.domain || undefined;
   const serverIp = serverInfo?.ip && serverInfo.ip !== "server" ? serverInfo.ip : undefined;
   const serverPrimary = serverIp || resolvedDomain || (!isServerfull && traceInfo?.colo ? `Colo: ${traceInfo.colo}` : "-");
-  const serverSecondaryParts = [
-    serverIp && resolvedDomain && resolvedDomain !== serverIp ? resolvedDomain : undefined,
-    !isServerfull && traceInfo?.colo ? `Colo: ${traceInfo.colo}` : undefined,
-  ].filter(Boolean);
-  const serverSecondary = serverSecondaryParts.length > 0 ? serverSecondaryParts.join(" · ") : undefined;
+  const serverSecondary =
+    !isServerfull && traceInfo?.colo && serverPrimary !== `Colo: ${traceInfo.colo}`
+      ? `Colo: ${traceInfo.colo}`
+      : undefined;
   const serverCopyValue = serverIp || resolvedDomain || (!isServerfull && traceInfo?.colo ? traceInfo.colo : undefined);
 
   const traceButtonNode =
@@ -126,14 +125,6 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
         </button>
       </PopoverNext>
     ) : undefined;
-
-  const handleCopyConfiguredLocation = () => {
-    if (!configuredLocation) return;
-    navigator.clipboard.writeText(configuredLocation);
-    setCopiedConfigured(true);
-    onCopy?.(configuredLocation);
-    setTimeout(() => setCopiedConfigured(false), 1500);
-  };
 
   return (
     <Section title={t("setup.verifyConnection")} icon={<Activity size={16} />}>
@@ -243,16 +234,7 @@ export const VerifyConnectionCard: React.FC<VerifyConnectionCardProps> = ({
                           <span className="font-semibold text-sm text-gray-900 select-text break-words">
                             {parsedConfigured.label}
                           </span>
-                          <Tooltip content={t("common.copy", "Copy")} placement="top">
-                            <button
-                              type="button"
-                              onClick={handleCopyConfiguredLocation}
-                              aria-label={t("common.copy", "Copy")}
-                              className="inline-flex items-center justify-center p-1 rounded hover:bg-gray-200/70 text-gray-500 hover:text-blue-600 transition-colors cursor-pointer shrink-0"
-                            >
-                              {copiedConfigured ? <Check size={13} className="text-green-600" /> : <Copy size={13} />}
-                            </button>
-                          </Tooltip>
+                          <CopyButton value={configuredLocation!} onCopy={onCopy} />
                         </div>
                       </div>
                       {parsedConfigured.countryCode && (

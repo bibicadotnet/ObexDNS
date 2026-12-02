@@ -77,8 +77,8 @@ SERVERFULL_HTTPS_PORT=443
 # Tên miền chính cho DoT và tự động cấp SSL (kết hợp cùng CLOUDFLARE_API_TOKEN để tự cấp chứng chỉ).
 # SERVERFULL_DOT_DOMAIN=dns.example.com
 
-# Custom Server Location displayed on Setup Guide (useful for Anycast IPs or hiding real location, format: Name, CountryCode)
-# Tuỳ chỉnh vị trí hiển thị của Server tại Setup Guide (hữu ích cho IP Anycast hoặc muốn ẩn vị trí, định dạng: Tên, Mã quốc gia)
+# Custom Server Location displayed in Setup Guide, Query Logs, and Log Details (useful for Anycast IPs or hiding real location, format: Name, CountryCode)
+# Tuỳ chỉnh vị trí hiển thị của Server tại Setup Guide, Query Logs và Log Details (hữu ích cho IP Anycast hoặc muốn ẩn vị trí thật, định dạng: Tên, Mã quốc gia)
 # SERVERFULL_LOCATION=BunnyCDN, SG
 
 # Additional domains for SSL (comma-separated), added to SERVERFULL_DOT_DOMAIN: the certificate covers both. Automatically issues base and wildcard (*.domain).
@@ -272,9 +272,11 @@ DATABASE_SERVICE=File
 # ------------------------------------------------------------------------------
 # 5. Default Profile Routing / Định tuyến Profile mặc định
 # ------------------------------------------------------------------------------
-# Profile key used for queries arriving via plain UDP or DoT without an SNI profile match.
-# Khoá Profile dùng cho các truy vấn DNS UDP hoặc DoT không chỉ định profile (để trống sẽ lấy profile đầu tiên).
-# SERVERFULL_DEFAULT_PROFILE_KEY=your_default_profile_key_here
+# Left empty or not found -> uses fallback upstream DNS (FAIL_OPEN_UPSTREAM), no filtering rules applied, no query logs recorded.
+# Set an Access Key -> routes queries using that Access Point's profile configuration.
+# Để trống hoặc không tìm thấy -> dùng DNS dự phòng (FAIL_OPEN_UPSTREAM), không áp luật, không ghi log.
+# Điền Access Key -> chạy theo cấu hình profile của Access Point đó.
+# SERVERFULL_DEFAULT_PROFILE_KEY=your_access_key_here
 
 # ------------------------------------------------------------------------------
 # 6. Security, JWT & Session Secrets / Bảo mật, JWT và phiên đăng nhập
@@ -784,14 +786,12 @@ PRESET_ECH_FRONTING_DOMAINS='["cloudflare-ech.com","crypto.cloudflare.com","one.
 # GUARD_DRY_RUN=false
 
 # ------------------------------------------------------------------------------
-# 16. Local GeoIP Database (ip.mmdb / Legacy GeoLite2) / Database IP cục bộ
+# 16. Local GeoIP Database (ip.mmdb) / Database GeoIP cục bộ (ip.mmdb)
 # ------------------------------------------------------------------------------
-# GeoIP for Query Logs, Analytics and the Setup Guide is answered from a local MMDB database on this server.
+# GeoIP for Query Logs, Analytics and the Setup Guide is answered from the local unified ip.mmdb database.
 # By default, the unified ip.mmdb archive (IPv4 + IPv6 City, ASN, Anycast, CDN/Proxy/VPN flags) is downloaded
 # automatically from https://mmdb.bibica.net/ip.mmdb.tar.gz without credentials.
-# Attribution: Includes GeoLite2 data created by MaxMind (https://www.maxmind.com), IPinfo Lite (https://ipinfo.io/lite),
-# and DB-IP City Lite (https://db-ip.com).
-# GeoIP cho Nhật ký truy vấn, Phân tích và Hướng dẫn cài đặt được tra từ database MMDB ngay trên server.
+# GeoIP cho Nhật ký truy vấn, Phân tích và Hướng dẫn cài đặt được tra từ database ip.mmdb ngay trên server.
 # Mặc định hệ thống tự tải bản nén gộp ip.mmdb (IPv4 + IPv6 City, ASN, Anycast, cờ CDN/Proxy/VPN) từ
 # https://mmdb.bibica.net/ip.mmdb.tar.gz mà không cần tài khoản.
 
@@ -804,13 +804,6 @@ PRESET_ECH_FRONTING_DOMAINS='["cloudflare-ech.com","crypto.cloudflare.com","one.
 # Thư mục chứa file .mmdb (mặc định: "geoip" cạnh file database SQLite, trong Docker là /data/geoip). Không nằm trong bản sao lưu.
 # File ip.mmdb tự chép vào đây được nạp khi khởi động.
 # GEOIP_DATA_DIR=/data/geoip
-
-# Optional legacy MaxMind GeoLite2 dual-database mode (used only when GEOIP_CITY_URL or GEOIP_ASN_URL is set without GEOIP_DB_URL).
-# Chế độ 2 file GeoLite2 cũ (chỉ kích hoạt khi đặt GEOIP_CITY_URL hoặc GEOIP_ASN_URL mà không đặt GEOIP_DB_URL).
-# MAXMIND_ACCOUNT_ID=
-# MAXMIND_LICENSE_KEY=
-# GEOIP_CITY_URL=https://download.maxmind.com/geoip/databases/GeoLite2-City/download?suffix=tar.gz
-# GEOIP_ASN_URL=https://download.maxmind.com/geoip/databases/GeoLite2-ASN/download?suffix=tar.gz
 
 # How often to look for a new release, in hours (default: 24). Only the small .sha256 file is fetched when nothing changed.
 # Chu kỳ kiểm tra bản mới, tính bằng giờ (mặc định: 24). Không có gì mới thì chỉ tải file .sha256 nhỏ.

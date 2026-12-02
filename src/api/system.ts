@@ -5,6 +5,16 @@ import { getPresetEchFrontingDomains } from '../utils/ech/constants';
 import { fetchGeoIP, isLocalGeoReady, GeoIP, GeoIPConfidence, GeoIPProxyFlags } from '../utils/geoip';
 import { isPublicInternetIP, isIPv4, isIPv6 } from '../utils/validator';
 import { isServerfullEnv } from '../utils/serverfullEnv';
+import {
+  buildFlagEmoji,
+  buildServerLocationGeoPayload,
+  discoverServerEgress,
+  isAnycastOrCdnGeo,
+  isUsablePublicHost,
+  normalizeIpToken,
+  resolveHostIps,
+  resolveServerIdentity
+} from '../utils/serverIdentity';
 import { getIconConfig, iconErrorResponse, iconHitResponse, iconMissResponse, lookupWebsiteIcon, normalizeIconDomain } from '../utils/websiteIcon';
 import {
   DEFAULT_SUBSTITUTE_DOMAIN,
@@ -353,6 +363,17 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
     }
 
     try {
+      const serverIdentity = env.SERVERFULL_LOCATION?.trim()
+        ? await resolveServerIdentity(env, url.hostname, cache)
+        : null;
+
+      if (
+        serverIdentity &&
+        (!targetIp || serverIdentity.ips.has(normalizeIpToken(targetIp)))
+      ) {
+        return jsonResponse(buildServerLocationGeoPayload(serverIdentity.location));
+      }
+
       let geo: GeoIP | null = null;
       let resolvedIp = targetIp;
       if (targetIp) {
@@ -420,51 +441,11 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
   return new Response("Not Found", { status: 404 });
 }
 
-const SERVER_EGRESS_CACHE_KEY = 'server:egress_info_v1';
-const SERVER_EGRESS_CACHE_TTL_SEC = 86400;
-
-let serverEgressMemCache: { ip: string; geo: GeoIP | null; expiresAt: number } | null = null;
-let inFlightServerEgress: Promise<{ ip: string; geo: GeoIP | null } | null> | null = null;
-
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
     headers: { 'Content-Type': 'application/json' }
   });
-}
-
-function isUsablePublicHost(domain?: string | null): boolean {
-  if (!domain) return false;
-  const d = domain.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!d) return false;
-  if (
-    d === 'localhost' ||
-    d === 'dns.example.com' ||
-    d === 'example.com' ||
-    d.endsWith('.example.com') ||
-    d.endsWith('.example') ||
-    d.endsWith('.example.net') ||
-    d.endsWith('.example.org') ||
-    d.endsWith('.invalid') ||
-    d.endsWith('.test') ||
-    d.endsWith('.local')
-  ) {
-    return false;
-  }
-  if (isIPv4(d) || isIPv6(d)) {
-    return isPublicInternetIP(d);
-  }
-  return d.includes('.');
-}
-
-function isAnycastOrCdnGeo(geo: GeoIP | null | undefined): boolean {
-  return Boolean(
-    geo &&
-      (geo.anycast ||
-        geo.proxy?.is_anycast ||
-        geo.proxy?.is_cdn ||
-        geo.country_code?.toUpperCase() === 'ANYCAST')
-  );
 }
 
 function buildGeoApiPayload(
@@ -473,12 +454,7 @@ function buildGeoApiPayload(
   local: boolean,
   extra?: Record<string, unknown>
 ): Record<string, unknown> {
-  const emoji =
-    geo.country_code && geo.country_code.length === 2
-      ? String.fromCodePoint(...geo.country_code.toUpperCase().split('').map((c) => 127397 + c.charCodeAt(0)))
-      : geo.anycast
-        ? '🌐'
-        : '';
+  const emoji = buildFlagEmoji(geo.country_code, geo.anycast);
 
   return {
     success: true,
@@ -501,206 +477,4 @@ function buildGeoApiPayload(
     ...(local ? { local: true } : {}),
     ...extra
   };
-}
-
-async function resolveNodeDnsIps(domain: string): Promise<{ ipv4: string[]; ipv6: string[] }> {
-  if (typeof process === 'undefined' || !process.versions?.node) {
-    return { ipv4: [], ipv6: [] };
-  }
-  try {
-    const dnsPromises = await import('node:dns/promises');
-    const [res4, res6] = await Promise.allSettled([
-      dnsPromises.resolve4(domain),
-      dnsPromises.resolve6(domain)
-    ]);
-    return {
-      ipv4: res4.status === 'fulfilled' && Array.isArray(res4.value) ? res4.value : [],
-      ipv6: res6.status === 'fulfilled' && Array.isArray(res6.value) ? res6.value : []
-    };
-  } catch {
-    return { ipv4: [], ipv6: [] };
-  }
-}
-
-async function resolveDoHIps(domain: string): Promise<{ ipv4: string[]; ipv6: string[] }> {
-  const queryType = async (type: 'A' | 'AAAA'): Promise<string[]> => {
-    const servers = ['https://cloudflare-dns.com/dns-query', 'https://1.1.1.1/dns-query'];
-    for (const s of servers) {
-      try {
-        const res = await fetch(`${s}?name=${encodeURIComponent(domain)}&type=${type}`, {
-          headers: { Accept: 'application/dns-json' },
-          signal: AbortSignal.timeout(3000)
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { Answer?: Array<{ type: number; data: string }> };
-          if (Array.isArray(data?.Answer) && data.Answer.length > 0) {
-            const typeNum = type === 'A' ? 1 : 28;
-            return data.Answer
-              .filter((ans) => ans.type === typeNum && typeof ans.data === 'string')
-              .map((ans) => ans.data);
-          }
-        }
-      } catch {
-        // Continue to next resolver
-      }
-    }
-    return [];
-  };
-
-  const [ipv4, ipv6] = await Promise.all([queryType('A'), queryType('AAAA')]);
-  return { ipv4, ipv6 };
-}
-
-async function resolveHostIps(domain: string, preferNativeDns: boolean): Promise<{ ipv4: string[]; ipv6: string[] }> {
-  if (preferNativeDns) {
-    const native = await resolveNodeDnsIps(domain);
-    if (native.ipv4.length > 0 || native.ipv6.length > 0) return native;
-    return resolveDoHIps(domain);
-  }
-  const doh = await resolveDoHIps(domain);
-  if (doh.ipv4.length > 0 || doh.ipv6.length > 0) return doh;
-  return resolveNodeDnsIps(domain);
-}
-
-async function probePublicEgressIpOnly(): Promise<string | null> {
-  // 1. Lightweight JSON IP endpoint
-  try {
-    const res = await fetch('https://api.ipify.org?format=json', {
-      signal: AbortSignal.timeout(2500)
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { ip?: string };
-      if (data?.ip && isPublicInternetIP(data.ip)) return data.ip.trim();
-    }
-  } catch {
-    // Try next source
-  }
-
-  // 2. Cloudflare trace IP extraction
-  try {
-    const res = await fetch('https://1.1.1.1/cdn-cgi/trace', {
-      signal: AbortSignal.timeout(2500)
-    });
-    if (res.ok) {
-      const text = await res.text();
-      const match = text.match(/^ip=(.+)$/m);
-      const ip = match?.[1]?.trim();
-      if (ip && isPublicInternetIP(ip)) return ip;
-    }
-  } catch {
-    // Ignore
-  }
-  return null;
-}
-
-async function probeEgressViaIpApi(): Promise<{ ip: string; geo: GeoIP } | null> {
-  try {
-    const res = await fetch(
-      'http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,org,as,timezone,query',
-      { signal: AbortSignal.timeout(3000) }
-    );
-    if (res.ok) {
-      const data = (await res.json()) as any;
-      if (data?.status === 'success' && data.query && isPublicInternetIP(data.query)) {
-        return {
-          ip: String(data.query).trim(),
-          geo: {
-            country: data.country,
-            country_code: data.countryCode,
-            region: data.regionName,
-            city: data.city,
-            isp: data.isp,
-            org: data.org,
-            as: data.as,
-            timezone: data.timezone
-          }
-        };
-      }
-    }
-  } catch {
-    // Ignore
-  }
-  return null;
-}
-
-/**
- * Discovers the server's public egress IP once and caches it for 24 hours.
- * When local MMDB is ready, resolves geo directly from local DB instead of calling external geo APIs.
- */
-async function discoverServerEgress(cache: Cache | null): Promise<{ ip: string; geo: GeoIP | null } | null> {
-  const now = Date.now();
-  if (serverEgressMemCache && serverEgressMemCache.expiresAt > now) {
-    const geo = isLocalGeoReady()
-      ? (await fetchGeoIP(serverEgressMemCache.ip)) ?? serverEgressMemCache.geo
-      : serverEgressMemCache.geo;
-    return { ip: serverEgressMemCache.ip, geo };
-  }
-
-  if (cache) {
-    const cached = await cacheUtils.get<{ ip: string; geo: GeoIP | null }>(cache, SERVER_EGRESS_CACHE_KEY);
-    if (cached?.ip) {
-      const geo = isLocalGeoReady()
-        ? (await fetchGeoIP(cached.ip)) ?? cached.geo
-        : cached.geo;
-      serverEgressMemCache = {
-        ip: cached.ip,
-        geo,
-        expiresAt: now + SERVER_EGRESS_CACHE_TTL_SEC * 1000
-      };
-      return { ip: cached.ip, geo };
-    }
-  }
-
-  if (inFlightServerEgress) {
-    return inFlightServerEgress;
-  }
-
-  inFlightServerEgress = (async () => {
-    try {
-      let egressIp: string | null = null;
-      let resolvedGeo: GeoIP | null = null;
-
-      if (isLocalGeoReady()) {
-        egressIp = await probePublicEgressIpOnly();
-        if (egressIp) {
-          resolvedGeo = await fetchGeoIP(egressIp);
-        } else {
-          const fallback = await probeEgressViaIpApi();
-          if (fallback) {
-            egressIp = fallback.ip;
-            resolvedGeo = (await fetchGeoIP(fallback.ip)) ?? fallback.geo;
-          }
-        }
-      } else {
-        const ipApi = await probeEgressViaIpApi();
-        if (ipApi) {
-          egressIp = ipApi.ip;
-          resolvedGeo = ipApi.geo;
-        } else {
-          egressIp = await probePublicEgressIpOnly();
-          if (egressIp) {
-            resolvedGeo = await fetchGeoIP(egressIp);
-          }
-        }
-      }
-
-      if (!egressIp || !isPublicInternetIP(egressIp)) {
-        return null;
-      }
-
-      const result = { ip: egressIp, geo: resolvedGeo };
-      serverEgressMemCache = {
-        ...result,
-        expiresAt: Date.now() + SERVER_EGRESS_CACHE_TTL_SEC * 1000
-      };
-      if (cache) {
-        await cacheUtils.set(cache, SERVER_EGRESS_CACHE_KEY, result, SERVER_EGRESS_CACHE_TTL_SEC);
-      }
-      return result;
-    } finally {
-      inFlightServerEgress = null;
-    }
-  })();
-
-  return inFlightServerEgress;
 }

@@ -3,6 +3,7 @@ import { Section, SectionCard, Tag, Intent } from "@blueprintjs/core";
 import { Globe } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { LogEntry } from "../../types";
+import { CopyButton } from "../../../../components/CopyButton";
 
 export interface ResolutionResultSectionProps {
   selectedLog: LogEntry;
@@ -65,13 +66,16 @@ export const ResolutionResultSection: React.FC<ResolutionResultSectionProps> = (
                         key={idx}
                         className="bg-white p-2.5 rounded-md space-y-2 border border-gray-200"
                       >
-                        <div className="flex items-center gap-2 text-xs">
-                          <Tag minimal intent={Intent.PRIMARY}>
-                            Priority {priority}
-                          </Tag>
-                          <span className="font-semibold text-gray-700">
-                            Target: {target}
-                          </span>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                            <Tag minimal intent={Intent.PRIMARY}>
+                              Priority {priority}
+                            </Tag>
+                            <span className="font-semibold text-gray-700 break-all">
+                              Target: {target}
+                            </span>
+                          </div>
+                          <CopyButton value={line} />
                         </div>
                         {params.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 pt-1 border-t border-gray-100 text-xs">
@@ -125,9 +129,12 @@ export const ResolutionResultSection: React.FC<ResolutionResultSectionProps> = (
                       {items.map((sub, sIdx) => (
                         <div
                           key={sIdx}
-                          className="text-xs font-mono text-gray-800 select-all"
+                          className="flex items-center justify-between gap-2"
                         >
-                          {sub}
+                          <span className="text-xs font-mono text-gray-800 select-all break-all">
+                            {sub}
+                          </span>
+                          <CopyButton value={sub} />
                         </div>
                       ))}
                     </div>

@@ -12,6 +12,7 @@ import { envNumber } from "../../utils/envNumber";
 import { checkRefreshCooldown, refreshCooldownResponse } from "../../utils/refreshCooldown";
 import { fetchGeoIP, isLocalGeoReady } from "../../utils/geoip";
 import { isPublicInternetIP } from "../../utils/validator";
+import { isServerClientIp, maskLogEntryForServerLocation, resolveServerIdentity } from "../../utils/serverIdentity";
 
 const jsonHeaders = { 'Content-Type': 'application/json' };
 
@@ -128,6 +129,11 @@ export async function handleProfileLogsAndAnalyticsRequest(
     }
 
     if (pathParts.length > 4) {
+      const requestCache = typeof caches !== 'undefined' ? (caches as any).default : null;
+      const serverIdentity = env.SERVERFULL_LOCATION?.trim()
+        ? await resolveServerIdentity(env, new URL(request.url).hostname, requestCache).catch(() => null)
+        : null;
+
       if (pathParts[4] === 'export') {
         const results = await logModel.getLogs(profileId, {
           since,
@@ -143,7 +149,10 @@ export async function handleProfileLogsAndAnalyticsRequest(
           reason,
           export: true
         });
-        return new Response(JSON.stringify(results), { headers: { 'Content-Type': 'application/json' } });
+        const masked = serverIdentity
+          ? results.map((row) => maskLogEntryForServerLocation(row, serverIdentity))
+          : results;
+        return new Response(JSON.stringify(masked), { headers: { 'Content-Type': 'application/json' } });
       }
 
       const logId = parseInt(pathParts[4], 10);
@@ -158,20 +167,22 @@ export async function handleProfileLogsAndAnalyticsRequest(
       if (!logDetail) {
         return new Response("Log Not Found", { status: 404 });
       }
+      let enrichedDetail = logDetail;
       if (
         isLocalGeoReady() &&
         logDetail.client_ip &&
-        isPublicInternetIP(logDetail.client_ip)
+        isPublicInternetIP(logDetail.client_ip) &&
+        !(serverIdentity && isServerClientIp(logDetail.client_ip, serverIdentity))
       ) {
         const clientGeo = await fetchGeoIP(logDetail.client_ip).catch(() => null);
         if (clientGeo) {
-          return new Response(
-            JSON.stringify({ ...logDetail, client_geoip: JSON.stringify(clientGeo) }),
-            { headers: { 'Content-Type': 'application/json' } }
-          );
+          enrichedDetail = { ...logDetail, client_geoip: JSON.stringify(clientGeo) };
         }
       }
-      return new Response(JSON.stringify(logDetail), { headers: { 'Content-Type': 'application/json' } });
+      const responseDetail = serverIdentity
+        ? maskLogEntryForServerLocation(enrichedDetail, serverIdentity)
+        : enrichedDetail;
+      return new Response(JSON.stringify(responseDetail), { headers: { 'Content-Type': 'application/json' } });
     }
 
     // Manual Refresh button: refused while the pause since the previous one is still running (REFRESH_COOLDOWN_SEC).
@@ -203,7 +214,14 @@ export async function handleProfileLogsAndAnalyticsRequest(
       geo_country: geoCountry,
       reason
     });
-    return new Response(JSON.stringify(results), { headers: { 'Content-Type': 'application/json' } });
+    const requestCache = typeof caches !== 'undefined' ? (caches as any).default : null;
+    const serverIdentity = env.SERVERFULL_LOCATION?.trim()
+      ? await resolveServerIdentity(env, new URL(request.url).hostname, requestCache).catch(() => null)
+      : null;
+    const maskedResults = serverIdentity
+      ? results.map((row) => maskLogEntryForServerLocation(row, serverIdentity))
+      : results;
+    return new Response(JSON.stringify(maskedResults), { headers: { 'Content-Type': 'application/json' } });
   }
 
   // Handle Analytics endpoint: /api/profiles/:id/analytics

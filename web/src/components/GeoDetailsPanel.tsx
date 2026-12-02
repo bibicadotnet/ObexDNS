@@ -1,10 +1,11 @@
-import React, { useState } from "react";
-import { Tag, Spinner, Intent, Tooltip } from "@blueprintjs/core";
-import { MapPin, Globe, Network, ShieldAlert, Copy, Check } from "lucide-react";
+import React from "react";
+import { Tag, Spinner, Intent } from "@blueprintjs/core";
+import { MapPin, Network, ShieldAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ParsedDestGeo } from "../views/LogsView/utils/destGeo";
 import { getFlagEmoji } from "../utils/getFlagEmoji";
 import { GeoFlagTag } from "./GeoFlagTag";
+import { CopyButton } from "./CopyButton";
 
 export interface GeoDetailsPanelProps {
   geo: ParsedDestGeo | null;
@@ -40,24 +41,15 @@ export const GeoDetailsPanel: React.FC<GeoDetailsPanelProps> = ({
   emptyText,
 }) => {
   const { t } = useTranslation();
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = () => {
-    if (!copyValue) return;
-    navigator.clipboard.writeText(copyValue);
-    setCopied(true);
-    onCopy?.(copyValue);
-    setTimeout(() => setCopied(false), 1500);
-  };
 
   const coordsText =
     geo?.latitude !== undefined && geo?.longitude !== undefined
       ? `${geo.latitude.toFixed(4)}, ${geo.longitude.toFixed(4)}`
       : undefined;
 
-  const hasLocationRow = Boolean(
-    geo && (locationTitle || isAnycastOnly || geo.timezone || geo.continentCode || coordsText)
-  );
+  const hasLocationRow =
+    !isAnycastOnly &&
+    Boolean(geo && (locationTitle || geo.timezone || geo.continentCode || coordsText));
   const hasNetworkRow = Boolean(geo && (geo.isp || geo.org || geo.as || geo.asDomain));
   const hasFlagsRow = Boolean(geo && geo.flags.length > 0);
   const hasAnyBodyContent = showBody && (hasLocationRow || hasNetworkRow || hasFlagsRow);
@@ -78,18 +70,7 @@ export const GeoDetailsPanel: React.FC<GeoDetailsPanelProps> = ({
                   {primaryText}
                 </span>
               )}
-              {copyValue && (
-                <Tooltip content={t("common.copy", "Copy")} placement="top">
-                  <button
-                    type="button"
-                    onClick={handleCopy}
-                    aria-label={t("common.copy", "Copy")}
-                    className="inline-flex items-center justify-center p-1 rounded hover:bg-gray-200/70 text-gray-500 hover:text-blue-600 transition-colors cursor-pointer shrink-0"
-                  >
-                    {copied ? <Check size={13} className="text-green-600" /> : <Copy size={13} />}
-                  </button>
-                </Tooltip>
-              )}
+              {copyValue && <CopyButton value={copyValue} onCopy={onCopy} />}
             </div>
             {secondaryHeaderText && (
               <div className="font-mono text-xs text-gray-500 select-text break-all mt-0.5">
@@ -125,29 +106,19 @@ export const GeoDetailsPanel: React.FC<GeoDetailsPanelProps> = ({
         <div className="bg-gray-50 p-3 rounded-lg space-y-2.5">
           {hasLocationRow && (
             <div className="flex items-start gap-2.5">
-              {isAnycastOnly ? (
-                <Globe size={16} className="text-sky-600 mt-0.5 shrink-0" />
-              ) : (
-                <MapPin size={16} className="text-cyan-600 mt-0.5 shrink-0" />
-              )}
+              <MapPin size={16} className="text-cyan-600 mt-0.5 shrink-0" />
               <div className="min-w-0 flex-1">
                 {locationTitle && (
                   <div className="font-bold text-sm text-gray-800 select-text break-words">
                     {locationTitle}
                   </div>
                 )}
-                {isAnycastOnly ? (
-                  <div className="text-xs text-gray-500 mt-0.5">
-                    {t("logs.anycastDesc", "Distributed across multiple edge locations worldwide")}
+                {(geo.timezone || geo.continentCode || coordsText) && (
+                  <div className="text-[11px] text-gray-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {geo.timezone && <span>{geo.timezone}</span>}
+                    {geo.continentCode && <span className="font-mono">{geo.continentCode}</span>}
+                    {coordsText && <span className="font-mono opacity-80 select-text">{coordsText}</span>}
                   </div>
-                ) : (
-                  (geo.timezone || geo.continentCode || coordsText) && (
-                    <div className="text-[11px] text-gray-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      {geo.timezone && <span>{geo.timezone}</span>}
-                      {geo.continentCode && <span className="font-mono">{geo.continentCode}</span>}
-                      {coordsText && <span className="font-mono opacity-80 select-text">{coordsText}</span>}
-                    </div>
-                  )
                 )}
               </div>
             </div>

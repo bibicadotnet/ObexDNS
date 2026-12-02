@@ -632,7 +632,6 @@
     "scrollToTop": "Lên đầu",
     "clearLogsConfirmDesc": "Bạn có chắc chắn muốn xóa toàn bộ nhật ký phân giải của cấu hình này không? Hành động này không thể hoàn tác.",
     "anycastGlobalEdge": "Anycast / Mạng biên toàn cầu",
-    "anycastDesc": "Phân tán qua nhiều máy chủ biên trên toàn cầu",
     "flagAnycast": "Anycast",
     "flagCdn": "CDN",
     "flagHosting": "Hosting",

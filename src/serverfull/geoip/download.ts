@@ -19,7 +19,7 @@ const TAR_TIMEOUT_MS = 15 * 60 * 1000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-type NetOptions = Pick<GeoIpConfig, 'accountId' | 'licenseKey' | 'fetchTimeoutMs'>;
+type NetOptions = Pick<GeoIpConfig, 'fetchTimeoutMs'>;
 type Pace = Pick<GeoIpConfig, 'yieldChunkKb' | 'yieldSleepMs'>;
 
 /** Aborts when nothing happens for `ms` while armed, or when `signal` aborts. */
@@ -49,18 +49,11 @@ function stallGuard(ms: number, signal: AbortSignal) {
   };
 }
 
-/**
- * GET with Basic authentication. Redirects are followed by hand so the credentials are only ever sent to the
- * configured origin (MaxMind redirects to a signed storage URL that must not receive them).
- */
+/** GET following redirects safely while applying network stall timeouts. */
 async function request(url: string, options: NetOptions, guard: ReturnType<typeof stallGuard>): Promise<Response> {
-  const origin = new URL(url).origin;
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const headers: Record<string, string> = { 'Accept-Encoding': 'identity', 'User-Agent': 'ObexDNS-GeoIP' };
-    if (options.accountId && new URL(current).origin === origin) {
-      headers.Authorization = `Basic ${Buffer.from(`${options.accountId}:${options.licenseKey}`).toString('base64')}`;
-    }
     guard.arm();
     const res = await fetch(current, { headers, redirect: 'manual', signal: guard.signal });
     guard.disarm();
@@ -72,12 +65,7 @@ async function request(url: string, options: NetOptions, guard: ReturnType<typeo
     }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
-      const hint =
-        (res.status === 401 || res.status === 403) && options.accountId
-          ? ' (check MAXMIND_ACCOUNT_ID / MAXMIND_LICENSE_KEY)'
-          : res.status === 429
-            ? ' (download limit reached)'
-            : '';
+      const hint = res.status === 429 ? ' (download limit reached)' : '';
       throw new Error(`HTTP ${res.status}${hint}`);
     }
     return res;
@@ -206,7 +194,7 @@ export async function extractArchive(archive: string, dir: string, pace: Pace, s
   }
 }
 
-/** First .mmdb file in `dir` or one of its sub-directories (MaxMind archives hold a dated folder). */
+/** First .mmdb file in `dir` or one of its sub-directories. */
 export function findMmdb(dir: string, depth = 0): string | null {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {

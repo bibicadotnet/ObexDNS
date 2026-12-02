@@ -5,6 +5,7 @@
  */
 
 import { Env, Profile, User, ExecutionContext, ResolutionLog } from '../../types';
+import { maskLogEntryForServerLocation, resolveServerIdentity } from '../../utils/serverIdentity';
 
 export type LogWsClientMessage =
   | {
@@ -85,6 +86,12 @@ export async function handleProfileLogsWs(
   (serverWs as unknown as { accept: () => void }).accept();
 
   const profileId = profile.id;
+  const reqHost = new URL(request.url).hostname;
+  const maskRows = async (rows: ResolutionLog[]): Promise<ResolutionLog[]> => {
+    if (!env.SERVERFULL_LOCATION?.trim() || rows.length === 0) return rows;
+    const identity = await resolveServerIdentity(env, reqHost).catch(() => null);
+    return identity ? rows.map((row) => maskLogEntryForServerLocation(row, identity)) : rows;
+  };
   let isClosed = false;
   let lastTimestamp = 0;
   let lastId = 0;
@@ -146,9 +153,10 @@ export async function handleProfileLogsWs(
         lastId = Number(newest.id);
 
         if (!isClosed) {
+          const masked = await maskRows(results);
           const payload: LogWsServerMessage = {
             type: 'NEW_LOGS',
-            logs: results,
+            logs: masked,
             latestTimestamp: lastTimestamp,
             latestId: lastId,
           };
@@ -202,9 +210,10 @@ export async function handleProfileLogsWs(
             .all<ResolutionLog>();
 
           if (!isClosed) {
+            const masked = await maskRows(results || []);
             const payload: LogWsServerMessage = {
               type: 'SYNC_DATA',
-              logs: results || [],
+              logs: masked,
               hasMore: (results?.length || 0) >= limit,
             };
             serverWs.send(JSON.stringify(payload));
