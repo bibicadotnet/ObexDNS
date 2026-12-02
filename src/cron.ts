@@ -123,10 +123,6 @@ export async function handleScheduled(
           maxRetentionDays,
           cleanupBatchLimit,
           cleanupDailyBudget,
-          {
-            safetyWindowSec: envNumber(env.LOG_ORPHAN_KEY_MIN_AGE_SEC, 86400),
-            batchLimit: envNumber(env.LOG_ORPHAN_KEY_BATCH_LIMIT, 100, { min: 1 }),
-          },
           // The per-profile row cap needs an indexed lookup per profile, which is free on local SQLite
           // but billed as row reads on Cloudflare D1, so it is only enabled where the DB can also
           // reclaim disk space (Serverfull File mode).

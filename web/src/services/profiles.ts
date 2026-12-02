@@ -7,7 +7,6 @@ import type {
   GlobalProfileSettings,
   TestResponse
 } from "./types";
-import { localDb } from "./localDb";
 
 /** Thrown when the server refuses a manual Refresh because the previous one was too recent (HTTP 429). */
 export class RefreshCooldownError extends Error {
@@ -336,11 +335,6 @@ export async function clearProfileLogs(profileId: string): Promise<void> {
     method: "DELETE"
   });
   if (!res.ok) throw new Error(await res.text());
-  try {
-    await localDb.clearProfile(profileId);
-  } catch (err) {
-    console.warn("[clearProfileLogs] Failed to clear local DB cache:", err);
-  }
 }
 
 export async function getProfileAnalytics(profileId: string, type: string, queryParams: string, options?: { signal?: AbortSignal }): Promise<any> {

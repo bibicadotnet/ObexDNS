@@ -5,76 +5,6 @@ import type { RollupItem } from "../models/log/aggregation";
 import { cacheUtils } from "../utils/cache";
 import { envNumber } from "../utils/envNumber";
 import { unmarkBlockLogged } from "./cache";
-import {
-  encryptSensitiveLogData,
-  encryptSensitiveLogDataWithDek,
-  PqcProfilePublicKey,
-} from "../lib/crypto/e2ee";
-import {
-  ensureActiveDek,
-  invalidateActiveDek,
-  ActiveDek,
-} from "../lib/crypto/dekManager";
-
-export type ProfileLogPublicKey = JsonWebKey | PqcProfilePublicKey;
-
-/** In-memory cache for profile E2EE public keys with 5-minute TTL */
-const profileKeyCache = new Map<string, { key: ProfileLogPublicKey | null; expiresAt: number }>();
-
-/**
- * Retrieves the E2EE public key for a profile, using an in-memory cache to avoid repeated D1 reads.
- *
- * `null` means the profile has no E2EE key (plaintext logging is intended). `undefined` means the
- * lookup FAILED, so the E2EE state is unknown: callers must not treat that as "no key", or an E2EE
- * profile's data would be stored in plaintext during a database read error.
- */
-export async function getProfileLogPublicKey(
-  db: D1Database,
-  profileId: string
-): Promise<ProfileLogPublicKey | null | undefined> {
-  const now = Date.now();
-  const cached = profileKeyCache.get(profileId);
-  if (cached && cached.expiresAt > now) {
-    return cached.key;
-  }
-
-  try {
-    let row: { public_key: string } | null = null;
-    try {
-      row = await db
-        .prepare("SELECT public_key FROM user_log_keys WHERE profile_id = ? AND (is_active IS NULL OR is_active = 1)")
-        .bind(profileId)
-        .first<{ public_key: string }>();
-    } catch (columnErr: any) {
-      if (String(columnErr?.message || columnErr).includes("no such column: is_active")) {
-        row = await db
-          .prepare("SELECT public_key FROM user_log_keys WHERE profile_id = ?")
-          .bind(profileId)
-          .first<{ public_key: string }>();
-      } else {
-        throw columnErr;
-      }
-    }
-
-    const key = row?.public_key ? (JSON.parse(row.public_key) as ProfileLogPublicKey) : null;
-    // Cache active key for 5 minutes; if null (E2EE not enabled), cache for 5 minutes as well
-    // Rapid invalidation is handled by invalidateProfileLogKeyCache() when user configures E2EE
-    const ttlMs = 5 * 60 * 1000;
-    profileKeyCache.set(profileId, { key, expiresAt: now + ttlMs });
-    return key;
-  } catch (err) {
-    console.error(`[E2EE] Failed to fetch log public key for profile ${profileId}:`, err);
-    return undefined;
-  }
-}
-
-/**
- * Invalidates the in-memory E2EE public key and active DEK cache for a profile.
- */
-export function invalidateProfileLogKeyCache(profileId: string): void {
-  profileKeyCache.delete(profileId);
-  invalidateActiveDek(profileId);
-}
 
 /** In-memory batch queue of logs waiting to be flushed to D1 */
 const logBatchQueue: ResolutionLog[] = [];
@@ -95,8 +25,8 @@ function getMaxLogQueue(env: Env | undefined): number {
 
 /**
  * A BLOCK log that is lost before it is written (queue full, failed write overflowing the queue,
- * write-quota breaker, E2EE log that could not be encrypted) must not keep its "already logged"
- * mark: the domain would otherwise stay unlogged until the mark is cleared by something else.
+ * or write-quota breaker) must not keep its "already logged" mark: the domain would otherwise stay
+ * unlogged until the mark is cleared by something else.
  */
 function releaseBlockMarks(logs: Iterable<ResolutionLog>): void {
   for (const l of logs) {
@@ -122,34 +52,6 @@ function noteDroppedLogs(count: number, max: number): void {
     lastDropWarnAt = now;
     droppedLogsSinceWarn = 0;
   }
-}
-
-/** Logs of E2EE (or unknown-state) profiles dropped because they could not be encrypted. */
-let unprotectedDroppedTotal = 0;
-let unprotectedDroppedSinceWarn = 0;
-let lastUnprotectedWarnAt = 0;
-
-/**
- * An E2EE profile's log is stored only once it is encrypted. When the key lookup, the DEK or the
- * encryption fails, the log is dropped rather than written in plaintext.
- */
-function noteUnprotectedLogsDropped(count: number): void {
-  if (count <= 0) return;
-  unprotectedDroppedTotal += count;
-  unprotectedDroppedSinceWarn += count;
-  const now = Date.now();
-  if (now - lastUnprotectedWarnAt >= DROP_WARN_INTERVAL_MS) {
-    console.warn(
-      `[LogBatcher] Dropped ${unprotectedDroppedSinceWarn} log(s) of E2EE profile(s) that could not be encrypted (key lookup, DEK or encryption failed). They are never stored in plaintext.`
-    );
-    lastUnprotectedWarnAt = now;
-    unprotectedDroppedSinceWarn = 0;
-  }
-}
-
-/** Logs dropped because they could not be encrypted, since process start (diagnostics and tests). */
-export function droppedUnprotectedLogCount(): number {
-  return unprotectedDroppedTotal;
 }
 
 /** Number of logs waiting in the in-memory queue (diagnostics and tests). */
@@ -330,156 +232,20 @@ export async function flushLogBatch(env: Env, ctx?: ExecutionContext): Promise<v
     const logModel = new LogModel(env.DB);
     const statements: D1PreparedStatement[] = [];
 
-    // Group logs by profile to batch E2EE public key lookup
-    const profileIds = Array.from(new Set(logsToFlush.map((l) => l.profile_id)));
-    const keyMap = new Map<string, ProfileLogPublicKey | null>();
-    const dekMap = new Map<string, ActiveDek | null>();
-    // Profiles whose E2EE state could not be determined (key lookup failed): never written in plaintext.
-    const unknownProfiles = new Set<string>();
-
-    await Promise.all(
-      profileIds.map(async (pid) => {
-        const pubKey = await getProfileLogPublicKey(env.DB, pid);
-        if (pubKey === undefined) {
-          unknownProfiles.add(pid);
-          return;
-        }
-        if (pubKey) {
-          keyMap.set(pid, pubKey);
-          if ("pqc_pk" in pubKey) {
-            // Directly ensure an active, unexpired DEK is provisioned.
-            // ensureActiveDek checks in-memory expiration (existing.expiresAt > now)
-            // and rotates only when the key has expired, incurring zero D1 I/O while valid.
-            try {
-              const activeDek = await ensureActiveDek(env.DB, pid, pubKey.pqc_pk);
-              if (activeDek) {
-                dekMap.set(pid, activeDek);
-              }
-            } catch (dekErr) {
-              // No DEK: this profile's logs are dropped below (not stored in plaintext).
-              console.error(`[LogBatcher] DEK provisioning failed for profile ${pid}:`, dekErr);
-            }
-          }
-        }
-      })
-    );
-
-    // Cache-hit counters ride in the same batch. Their profiles need the same E2EE decision
-    // (key lookups are RAM-cached for 5 minutes); no DEK provisioning is needed for them.
-    const hitProfileIds = new Set<string>();
-    for (const item of hitCounters.values()) hitProfileIds.add(item.profileId);
-    await Promise.all(
-      Array.from(hitProfileIds)
-        .filter((pid) => !profileIds.includes(pid))
-        .map(async (pid) => {
-          const pubKey = await getProfileLogPublicKey(env.DB, pid);
-          if (pubKey === undefined) unknownProfiles.add(pid);
-          else if (pubKey) keyMap.set(pid, pubKey);
-        })
-    );
-
-    // No await between taking the hit deltas and building the statements below.
     const hitChunkSize = getHitChunkSize(env);
-    // Profiles with an unknown E2EE state keep their counters in RAM until the lookup works again.
-    const checkedHitProfiles = new Set(Array.from(hitProfileIds).filter((pid) => !unknownProfiles.has(pid)));
-    const hitItems = takeHitItems(checkedHitProfiles, new Set(keyMap.keys()), hitChunkSize);
+    const hitItems = takeHitItems(hitChunkSize);
     currentInFlightHitCounters = hitItems;
     statements.push(...logModel.aggregation.createUpsertStatementsFromItems(hitItems));
 
-    // Logs of profiles with an unknown E2EE state are dropped, never written in plaintext.
-    const writableLogs =
-      unknownProfiles.size > 0 ? logsToFlush.filter((l) => !unknownProfiles.has(l.profile_id)) : logsToFlush;
-    noteUnprotectedLogsDropped(logsToFlush.length - writableLogs.length);
-    if (writableLogs.length !== logsToFlush.length) {
-      releaseBlockMarks(logsToFlush.filter((l) => unknownProfiles.has(l.profile_id)));
-    }
-
-    if (writableLogs.length === 0 && statements.length === 0) {
-      return;
-    }
-
-    // Generate atomic rollup UPSERT statements from unencrypted in-memory logs BEFORE sensitive data encryption.
-    // Profiles with an E2EE key (keyMap) only get action totals: no plaintext domain/client/country rollups.
-    const rollupStatements = logModel.aggregation.createRollupUpsertStatements(
-      writableLogs,
-      new Set(keyMap.keys())
-    );
+    const rollupStatements = logModel.aggregation.createRollupUpsertStatements(logsToFlush);
     if (rollupStatements.length > 0) {
       statements.push(...rollupStatements);
     }
 
-    let unencryptedCount = 0;
-    for (const raw of writableLogs) {
-      // Encrypt and blank a COPY: `raw` stays plaintext in logsToFlush so that a failed write, which
-      // re-queues it, encrypts again from the real data instead of from already blanked fields.
-      const log: ResolutionLog = { ...raw };
-      const pubKey = keyMap.get(log.profile_id);
-      if (pubKey) {
-        try {
-          const sensitiveData = {
-            domain: log.domain,
-            client_ip: log.client_ip,
-            geo_country: log.geo_country,
-            answer: log.answer,
-            dest_geoip: log.dest_geoip,
-            dest_country_code: log.dest_country_code,
-            dest_country: log.dest_country,
-            dest_isp: log.dest_isp,
-            ecs: log.ecs,
-            upstream: log.upstream,
-            reason: log.reason,
-          };
-
-          if ("pqc_pk" in pubKey) {
-            // Post-Quantum Periodic Envelope Encryption
-            // ZERO expiration checks here: directly use the active DEK
-            const activeDek = dekMap.get(log.profile_id);
-            if (activeDek) {
-              const encrypted = await encryptSensitiveLogDataWithDek(activeDek.dek, sensitiveData);
-              log.encrypt_version = 2;
-              log.kem_key_id = activeDek.kemKeyId;
-              log.encrypted_payload = encrypted;
-            }
-          } else if ("kty" in pubKey) {
-            // Legacy P-256 E2EE (ECDH JWK)
-            const encrypted = await encryptSensitiveLogData(pubKey, sensitiveData);
-            log.encrypt_version = 1;
-            log.kem_key_id = null;
-            log.encrypted_payload = encrypted;
-          }
-
-          if (log.encrypt_version && log.encrypt_version > 0) {
-            log.domain = "";
-            log.client_ip = "";
-            log.geo_country = "";
-            log.answer = undefined;
-            log.dest_geoip = undefined;
-            log.dest_country_code = null;
-            log.dest_country = null;
-            log.dest_isp = null;
-            log.ecs = undefined;
-            log.upstream = undefined;
-            log.reason = undefined;
-          }
-        } catch (encErr) {
-          console.error(`[LogBatcher] Encryption failed for profile ${log.profile_id}:`, encErr);
-        }
-        // E2EE profile but the log is not encrypted (no DEK, unsupported key, encryption error):
-        // drop it instead of storing domain and client IP in plaintext.
-        if (!(log.encrypt_version && log.encrypt_version > 0)) {
-          unencryptedCount++;
-          releaseBlockMarks([raw]);
-          continue;
-        }
-      } else {
-        log.encrypt_version = 0;
-        log.kem_key_id = null;
-      }
+    for (const log of logsToFlush) {
       statements.push(logModel.createInsertStatement(log));
     }
-    noteUnprotectedLogsDropped(unencryptedCount);
 
-    // Nothing left to write (e.g. every log of this batch was dropped).
     if (statements.length === 0) {
       return;
     }
@@ -668,6 +434,7 @@ export interface CacheHitEvent {
   geoCountry: string;
   destCountryCode?: string | null;
   destCountry?: string | null;
+  destIsp?: string | null;
 }
 
 /** Pending cache-hit rollup deltas keyed like the hourly_rollups primary key. */
@@ -745,14 +512,18 @@ export function recordCacheHit(event: CacheHitEvent, env: Env, ctx?: ExecutionCo
   if (event.action) {
     add("action", event.action, "");
   }
-  if (event.domain && event.domain !== "[Encrypted]") {
+  if (event.domain) {
     add("domain", event.domain, event.action || "");
   }
-  if (event.clientIp && event.clientIp !== "[Encrypted]") {
+  if (event.clientIp) {
     add("client", event.clientIp, event.geoCountry || "");
   }
   if (event.destCountryCode) {
     add("dest", event.destCountryCode.toUpperCase(), event.destCountry || "");
+  }
+  if (event.destIsp) {
+    const countryUpper = event.destCountryCode ? event.destCountryCode.toUpperCase() : "";
+    add("isp", event.destIsp, countryUpper);
   }
 
   // No timer of its own: hits are written by flushLogBatch, in the same 15s cycle and the same
@@ -767,16 +538,12 @@ export function recordCacheHit(event: CacheHitEvent, env: Env, ctx?: ExecutionCo
 
 /**
  * Removes up to `limit` pending deltas from hitCounters and returns them.
- * Only profiles whose E2EE state was checked are taken. For E2EE profiles only the privacy-neutral
- * `action` totals are kept; their domain/client/destination deltas are dropped.
  */
-function takeHitItems(checkedProfiles: Set<string>, e2eeProfiles: Set<string>, limit: number): RollupItem[] {
+function takeHitItems(limit: number): RollupItem[] {
   const taken: RollupItem[] = [];
   for (const [k, item] of hitCounters) {
     if (taken.length >= limit) break;
-    if (!checkedProfiles.has(item.profileId)) continue;
     hitCounters.delete(k);
-    if (e2eeProfiles.has(item.profileId) && item.metricType !== "action" && item.metricType !== "hit_action") continue;
     taken.push(item);
   }
   return taken;

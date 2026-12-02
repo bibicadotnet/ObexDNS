@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Section, HTMLTable, Tag } from "@blueprintjs/core";
-import { Globe, Lock, Network } from "lucide-react";
+import { Globe, Network } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { getFlagEmoji } from "../../../utils/getFlagEmoji";
 import { formatCountryName } from "../../../utils/formatCountryName";
@@ -82,9 +82,10 @@ const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clien
           ? t("common.unknown", "Unknown")
           : formatCountryName(rawCode, i18n.language) || c.country || fb?.country || rawCode;
 
-    const locationText = isLan || isAnycast
+    const subLocation = joinLocationParts([c.city || fb?.city, c.region || fb?.region]);
+    const locationText = isLan || isAnycast || isUnknown
       ? countryName
-      : joinLocationParts([c.city || fb?.city, c.region || fb?.region, countryName]);
+      : subLocation || countryName;
 
     const isp = c.isp || fb?.connection?.org;
     const asDomain = c.as_domain || fb?.as_domain || fb?.connection?.domain;
@@ -136,19 +137,7 @@ const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clien
           {clients?.map((c, i) => (
             <tr key={i}>
               <td className="font-mono text-xs align-top">
-                {c.client_ip === "[Encrypted]" ? (
-                  <span className="inline-flex items-center gap-1.5 text-gray-400 italic">
-                    <Lock size={12} className="text-amber-500 shrink-0" />
-                    <span>{t("logs.encryptedRecord", "[Encrypted Record]")}</span>
-                  </span>
-                ) : c.client_ip === "[Decryption Failed]" ? (
-                  <span className="inline-flex items-center gap-1.5 text-red-400 italic">
-                    <Lock size={12} className="text-red-500 shrink-0" />
-                    <span>{t("logs.decryptionFailed", "[Decryption Failed]")}</span>
-                  </span>
-                ) : (
-                  c.client_ip || "-"
-                )}
+                {c.client_ip || "-"}
               </td>
               <td className="align-top">{renderClientGeo(c)}</td>
               <td className="text-right font-bold align-top">{c.count}</td>

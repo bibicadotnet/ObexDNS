@@ -20,16 +20,12 @@ function makeEnv(opts: { failFirstBatch?: boolean; onFirstBatch?: () => void } =
   const batches: Row[][] = [];
   let failures = opts.failFirstBatch ? 1 : 0;
   const db: any = {
-    prepare(sql: string) {
+    prepare(_sql: string) {
       return {
         bind: (...args: any[]) => ({
-          sql,
+          sql: _sql,
           args,
-          // E2EE key lookup: profile "enc" has a key, everyone else does not
-          first: async () =>
-            sql.includes("user_log_keys") && args[0] === "enc"
-              ? { public_key: JSON.stringify({ kty: "EC" }) }
-              : null
+          first: async () => null
         })
       };
     },
@@ -81,6 +77,22 @@ async function main() {
     assert.deepStrictEqual(byMetric.get("dest")!.slice(0, 6), ["p1", "dest", 7200, "US", "United States", "iphone"]);
     assert.deepStrictEqual(byMetric.get("hit_action")!.slice(0, 6), ["p1", "hit_action", 7200, "PASS", "", "iphone"]);
     console.log("  ok: 1000 hits -> 8 upsert rows");
+  }
+
+  // 1b. Destination ISP emits both hourly 'isp' and minute 'hit_isp' rollup deltas.
+  {
+    const { env, batches } = makeEnv();
+    for (let i = 0; i < 5; i++) recordCacheHit(ev({ destIsp: "Cloudflare, Inc." }), env);
+    await flushAllPending(env);
+    const rows = flatten(batches);
+    assert.strictEqual(rows.length, 10);
+    const ispRow = rows.find((r) => r[1] === "isp");
+    const hitIspRow = rows.find((r) => r[1] === "hit_isp");
+    assert.deepStrictEqual(ispRow!.slice(0, 6), ["p1", "isp", 7200, "Cloudflare, Inc.", "US", "iphone"]);
+    assert.strictEqual(ispRow![6], 5);
+    assert.deepStrictEqual(hitIspRow!.slice(0, 6), ["p1", "hit_isp", 7200, "Cloudflare, Inc.", "US", "iphone"]);
+    assert.strictEqual(hitIspRow![6], 5);
+    console.log("  ok: isp + hit_isp cache hit rollups");
   }
 
   // 2. Per-device keys stay separate (iPad vs iPhone), as do hours.
@@ -152,33 +164,6 @@ async function main() {
     assert.ok(sqls.some((q) => q.includes("INSERT INTO logs")), "log insert in batch");
     assert.ok(sqls.filter((q) => q.includes("hourly_rollups")).length >= 4, "rollups in batch");
     console.log("  ok: single batch for hits + logs");
-  }
-
-  // 4b. E2EE profiles only get action totals from cache hits.
-  {
-    const { env, batches } = makeEnv();
-    recordCacheHit(ev({ profileId: "enc" }), env);
-    recordCacheHit(ev({ profileId: "plain" }), env);
-    await flushAllPending(env);
-    const rows = flatten(batches);
-    assert.deepStrictEqual(rows.filter((r) => r[0] === "enc").map((r) => r[1]).sort(), ["action", "hit_action"]);
-    assert.strictEqual(rows.filter((r) => r[0] === "plain").length, 8);
-    console.log("  ok: E2EE profile -> action only (hits)");
-  }
-
-  // 4c. Same rule for the log flush path (createRollupUpsertStatements).
-  {
-    const { env } = makeEnv();
-    const { LogAggregationModel } = await import("../src/models/log/aggregation");
-    const agg = new LogAggregationModel(env.DB);
-    const log = (pid: string) => ({
-      profile_id: pid, timestamp: 7205, client_ip: "10.0.0.2", geo_country: "LAN",
-      domain: "example.com", record_type: "A", action: "PASS", dest_country_code: "US", dest_country: "United States"
-    });
-    const stmts = agg.createRollupUpsertStatements([log("enc"), log("plain")] as any, new Set(["enc"])) as any[];
-    assert.deepStrictEqual(stmts.filter((r) => r.args[0] === "enc").map((r) => r.args[1]), ["action"]);
-    assert.strictEqual(stmts.filter((r) => r.args[0] === "plain").length, 4);
-    console.log("  ok: E2EE profile -> action only (logs)");
   }
 
   // 4d. Backlog is written in chunks of at most 200 rows per db.batch(), nothing lost.

@@ -212,7 +212,8 @@ export async function handleBlockOrRedirect(
       fixedTtlRecords: leadingSyntheticCname ? 1 : Infinity,
       countHits: !context.noLog && isLogPolicyEnabled(settings, action),
       destCountryCode: null,
-      destCountry: null
+      destCountry: null,
+      destIsp: null
     });
   }
 

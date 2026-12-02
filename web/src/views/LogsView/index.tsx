@@ -6,11 +6,7 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 import { LogsHeader } from "./components/LogsHeader";
 import { LogsContent } from "./components/LogsContent";
 import { LogDetailsDrawer } from "./components/LogDetailsDrawer";
-import { E2eeUnlockBanner } from "./components/E2eeUnlockBanner";
-import { UnlockWithRecoveryDialog } from "./components/UnlockWithRecoveryDialog";
-import { RotatedKeyNotificationDialog } from "./components/RotatedKeyNotificationDialog";
 import { useLogs } from "./hooks/useLogs";
-import { useLogsE2ee } from "./hooks/useLogsE2ee";
 
 export const LogsView: React.FC<LogsViewProps> = ({ profileId, onQuickAction, toasterRef }) => {
   const isMobile = useIsMobile();
@@ -46,7 +42,6 @@ export const LogsView: React.FC<LogsViewProps> = ({ profileId, onQuickAction, to
     logs,
     loading,
     loadingMore,
-    syncing,
     hasMore,
     stats,
     logRetentionDays,
@@ -59,29 +54,6 @@ export const LogsView: React.FC<LogsViewProps> = ({ profileId, onQuickAction, to
     exporting,
     handleExportLogs
   } = useLogs({ profileId, toasterRef });
-
-  const {
-    isE2eeEnabled,
-    isE2eeUnlocked,
-    unlocking,
-    recoveryDialogOpen,
-    setRecoveryDialogOpen,
-    recoveryKeyInput,
-    setRecoveryKeyInput,
-    recoveryError,
-    setRecoveryError,
-    rotatedKey,
-    setRotatedKey,
-    copiedKey,
-    handleCopyRotatedKey,
-    handleUnlockPasskey,
-    handleUnlockRecoveryKey
-  } = useLogsE2ee({
-    profileId,
-    range,
-    fetchLogs,
-    toasterRef
-  });
 
   useEffect(() => {
     if (!loading) setInitialLoadDone(true);
@@ -126,22 +98,8 @@ export const LogsView: React.FC<LogsViewProps> = ({ profileId, onQuickAction, to
         onExport={handleExportLogs}
         exporting={exporting}
         loading={loading}
-        syncing={syncing}
         toasterRef={toasterRef}
       />
-
-      {isE2eeEnabled && !isE2eeUnlocked && (
-        <E2eeUnlockBanner
-          isMobile={isMobile}
-          unlocking={unlocking}
-          onUnlockPasskey={handleUnlockPasskey}
-          onOpenRecoveryDialog={() => {
-            setRecoveryError("");
-            setRecoveryKeyInput("");
-            setRecoveryDialogOpen(true);
-          }}
-        />
-      )}
 
       <LogsContent
         logs={logs}
@@ -166,23 +124,6 @@ export const LogsView: React.FC<LogsViewProps> = ({ profileId, onQuickAction, to
         profileId={profileId}
         isMobile={isMobile}
         onQuickAction={onQuickAction}
-      />
-
-      <UnlockWithRecoveryDialog
-        isOpen={recoveryDialogOpen}
-        onClose={() => setRecoveryDialogOpen(false)}
-        recoveryKeyInput={recoveryKeyInput}
-        setRecoveryKeyInput={setRecoveryKeyInput}
-        recoveryError={recoveryError}
-        unlocking={unlocking}
-        onSubmit={handleUnlockRecoveryKey}
-      />
-
-      <RotatedKeyNotificationDialog
-        rotatedKey={rotatedKey}
-        onClose={() => setRotatedKey(null)}
-        copiedKey={copiedKey}
-        onCopyKey={handleCopyRotatedKey}
       />
     </div>
   );

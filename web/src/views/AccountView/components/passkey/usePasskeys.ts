@@ -9,8 +9,7 @@ import {
   verifyPasskeyRegistration,
   renamePasskey,
   deletePasskey,
-  testPasskey,
-  e2ee
+  testPasskey
 } from "../../../../services";
 import type { Passkey } from "../../../../services";
 import { isPasskeySupported, startPasskeyRegistration } from "../../../../utils/webauthn";
@@ -179,15 +178,6 @@ export const usePasskeys = ({ onRefresh, toasterRef, user }: UsePasskeysProps): 
         name: trimmed,
         credential
       });
-
-      const passkeyId = (res as any)?.passkey?.id || (res as any)?.id;
-      if (passkeyId && e2ee.isUnlocked()) {
-        try {
-          await e2ee.wrapCurrentKeyForPasskey(passkeyId);
-        } catch (wrapErr) {
-          console.warn("[Passkeys] Failed to wrap existing E2EE key for new passkey:", wrapErr);
-        }
-      }
 
       setIsAddOpen(false);
       setPasskeyName("");

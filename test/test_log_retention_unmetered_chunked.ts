@@ -74,7 +74,6 @@ async function main(): Promise<void> {
         30, // maxRetentionDays
         0,  // batchLimit = 0 (unmetered)
         0,  // dailyBudget = 0 (unmetered)
-        {},
         { chunkSize: 100, yieldSleepMs: 5 }
       )).deleted;
       const elapsed = Date.now() - startTime;
@@ -115,7 +114,6 @@ async function main(): Promise<void> {
         30,  // maxRetentionDays
         300, // batchLimit
         300, // dailyBudget
-        {},
         { chunkSize: 50, yieldSleepMs: 2 }
       )).deleted;
 
@@ -163,7 +161,7 @@ async function main(): Promise<void> {
       assert.strictEqual(countLogs(db, 'prof_neg'), 100);
 
       // Run cleanupGlobal
-      const deleted = (await model.cleanupGlobal(30, 0, 0, {}, { chunkSize: 50, yieldSleepMs: 2 })).deleted;
+      const deleted = (await model.cleanupGlobal(30, 0, 0, { chunkSize: 50, yieldSleepMs: 2 })).deleted;
 
       // Because -5 is clamped to 0 (or retention threshold >= now - 0), logs from 1 hour ago are NOT deleted as future threshold
       // When retention is 0 (disabled logs), threshold is now, so all past logs are deleted, but future logs are never targeted!

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from "react";
+import React, { useState, useMemo } from "react";
 import {
   PopoverNext,
   Button,
@@ -11,8 +11,7 @@ import {
 } from "@blueprintjs/core";
 import { Network } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { getProfileAnalytics } from "../../../services";
-import { localDb } from "../../../services/localDb";
+import { useAnalyticsOptions } from "../hooks/useAnalyticsOptions";
 import type { TimeRange } from "../types";
 
 export interface IspFilterProps {
@@ -38,97 +37,33 @@ export const IspFilter: React.FC<IspFilterProps> = ({
 }) => {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
-  const [isps, setIsps] = useState<{ name: string; count: number }[]>([]);
-  const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
-  const lastFetchedKeyRef = useRef<string>("");
 
-  // Fingerprint for the current filter criteria
-  const startTs = customRange.start ? Math.floor(new Date(customRange.start).getTime() / 1000) : "";
-  const endTs = customRange.end ? Math.floor(new Date(customRange.end).getTime() / 1000) : "";
-  const currentParamKey = `${profileId}:${range}:${startTs}:${endTs}:${destCountryFilter || ""}:${accessPointIdFilter || ""}`;
+  const extraParams = useMemo(
+    () => (destCountryFilter ? { country_code: destCountryFilter } : undefined),
+    [destCountryFilter]
+  );
 
-  // Lazy-fetch ISPs using the exact active time range and filters
-  const fetchIsps = async () => {
-    setLoading(true);
-    try {
-      const nowTs = Math.floor(Date.now() / 1000);
-      let since: number;
-      let until = nowTs;
-      const params = new URLSearchParams();
+  const { options: rawIsps, loading, ensureLoaded } = useAnalyticsOptions<{ name: string; count: number }>({
+    endpoint: "isps",
+    profileId,
+    range,
+    customRange,
+    accessPointIdFilter,
+    extraParams,
+  });
 
-      if (range === "custom" && customRange.start && customRange.end) {
-        since = Math.floor(new Date(customRange.start).getTime() / 1000);
-        until = Math.floor(new Date(customRange.end).getTime() / 1000);
-        params.set("range", "custom");
-        params.set("start", String(since));
-        params.set("end", String(until));
-      } else {
-        switch (range) {
-          case "10m": since = nowTs - 600; break;
-          case "1h": since = nowTs - 3600; break;
-          case "24h": since = nowTs - 86400; break;
-          case "7d": since = nowTs - 604800; break;
-          case "30d": since = nowTs - 2592000; break;
-          default: since = nowTs - 3600; break;
-        }
-        params.set("range", range);
-      }
-
-      if (destCountryFilter) {
-        params.set("country_code", destCountryFilter);
-      }
-
-      if (accessPointIdFilter) {
-        params.set("access_point_id", accessPointIdFilter);
-      }
-
-      // 1. Fetch authoritative ISPs from server API first (full coverage across all queries)
-      try {
-        const data = await getProfileAnalytics(profileId, "isps", params.toString());
-        if (Array.isArray(data) && data.length > 0) {
-          setIsps(data);
-          lastFetchedKeyRef.current = currentParamKey;
-          setLoading(false);
-          return;
-        }
-      } catch (serverErr) {
-        console.debug("[IspFilter] Server ISP fetch failed, falling back to local DB:", serverErr);
-      }
-
-      // 2. Fallback to local SQLite query (for client-decrypted E2EE logs in OPFS or offline)
-      try {
-        const localData = await localDb.queryISPs({
-          profileId,
-          countryCode: destCountryFilter || undefined,
-          since,
-          until,
-          accessPointId: accessPointIdFilter || undefined,
-        });
-        if (localData && localData.length > 0) {
-          setIsps(localData);
-        } else {
-          setIsps([]);
-        }
-      } catch (localErr) {
-        console.warn("[IspFilter] Local SQLite query failed:", localErr);
-        setIsps([]);
-      }
-      lastFetchedKeyRef.current = currentParamKey;
-    } catch (err) {
-      console.error("Failed to fetch ISPs for filter", err);
-    } finally {
-      setLoading(false);
+  const isps = useMemo(() => {
+    if (!ispFilter || rawIsps.some((item) => item.name === ispFilter)) {
+      return rawIsps;
     }
-  };
+    return [{ name: ispFilter, count: 0 }, ...rawIsps];
+  }, [rawIsps, ispFilter]);
 
   const handleInteraction = (nextOpen: boolean) => {
     setIsOpen(nextOpen);
     if (nextOpen) {
-      // Lazy load only when opening and filters have changed or not yet fetched
-      if (lastFetchedKeyRef.current !== currentParamKey) {
-        fetchIsps();
-      }
+      ensureLoaded();
     } else {
       setSearch("");
     }
@@ -180,7 +115,10 @@ export const IspFilter: React.FC<IspFilterProps> = ({
               </>
             )}
             {filteredIsps.length === 0 ? (
-              <MenuItem disabled text={t("logs.noMatchingIsps", "No matching ISPs found")} />
+              <MenuItem
+                disabled
+                text={isps.length === 0 ? t("logs.noData", "No data") : t("logs.noMatchingIsps", "No matching ISPs found")}
+              />
             ) : (
               filteredIsps.map((isp) => (
                 <MenuItem
@@ -191,9 +129,11 @@ export const IspFilter: React.FC<IspFilterProps> = ({
                       <span className="truncate" title={isp.name}>
                         {isp.name}
                       </span>
-                      <span className="text-xs text-gray-400 shrink-0 font-mono">
-                        {isp.count.toLocaleString()}
-                      </span>
+                      {isp.count > 0 && (
+                        <span className="text-xs text-gray-400 shrink-0 font-mono">
+                          {isp.count.toLocaleString()}
+                        </span>
+                      )}
                     </span>
                   }
                   onClick={() => {

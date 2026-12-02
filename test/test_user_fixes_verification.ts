@@ -497,7 +497,7 @@ async function run() {
       addLogs(db, profile.id, 10, now - 2 * 86400);
 
       const retention = new LogRetentionModel(db as any, undefined, env);
-      const deletedCount = (await retention.cleanupGlobal(30, 1000, 20000, {}, {}, { normalUserMaxDays: 1, adminMaxDays: 30 })).deleted;
+      const deletedCount = (await retention.cleanupGlobal(30, 1000, 20000, {}, { normalUserMaxDays: 1, adminMaxDays: 30 })).deleted;
       assert.strictEqual(deletedCount, 10, 'Must delete 10 logs because normalUserMaxDays=1 was dynamically enforced');
 
       console.log('   ✓ Dynamic role-based retention correctly enforced and API returned clamped UI value without corrupting DB.');

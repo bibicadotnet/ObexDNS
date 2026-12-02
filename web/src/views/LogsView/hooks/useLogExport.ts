@@ -1,11 +1,10 @@
-import { isLocalDbNeeded } from "../../../services/localDbPolicy";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Intent, OverlayToaster } from "@blueprintjs/core";
 import type { LogEntry, TimeRange } from "../types";
 import { generateCSV, downloadCSV, buildExportFilename } from "../utils/export";
 import { calculateTimeBoundaries } from "./logData/timeBoundaries";
-import { localDb, e2ee } from "../../../services";
+import { exportProfileLogs } from "../../../services";
 
 interface LogExportParams {
   profileId: string;
@@ -51,44 +50,9 @@ export function useLogExport({
       if (ispFilter) params.set("isp", ispFilter);
       if (searchQuery) params.set("search", searchQuery);
 
-      let logsData: LogEntry[] = [];
-      let isRemote = false;
+      const logsData: LogEntry[] = (await exportProfileLogs(profileId, params.toString())) || [];
 
-      // 1. Local-First: Prioritize querying client-side SQLite storage (OPFS / in-memory)
-      try {
-        const isDbReady = (await isLocalDbNeeded(profileId)) && (await localDb.init());
-        if (isDbReady) {
-          const localResult = await localDb.queryLogs({
-            profileId,
-            search: searchQuery.trim() || undefined,
-            action: statusFilter || undefined,
-            accessPointId: accessPointIdFilter || undefined,
-            destCountry: destCountryFilter || undefined,
-            isp: ispFilter || undefined,
-            since,
-            until,
-            limit: 100000,
-          });
-
-          if (localResult && Array.isArray(localResult.rows) && localResult.rows.length > 0) {
-            logsData = localResult.rows;
-          }
-        }
-      } catch (localErr) {
-        console.warn("[LogExport] Local SQLite query failed or unavailable, falling back to server:", localErr);
-      }
-
-      // 2. Fall back to backend export endpoint if local database has no records
-      if (!logsData || logsData.length === 0) {
-        isRemote = true;
-        const { exportProfileLogs } = await import("../../../services");
-        const serverLogs = await exportProfileLogs(profileId, params.toString());
-        if (serverLogs && Array.isArray(serverLogs)) {
-          logsData = serverLogs;
-        }
-      }
-
-      if (!logsData || logsData.length === 0) {
+      if (logsData.length === 0) {
         toasterRef?.current?.show({
           message: t("logs.noResults", "No logs found to export"),
           intent: Intent.WARNING
@@ -96,49 +60,11 @@ export function useLogExport({
         return;
       }
 
-      // 3. E2EE decryption compatibility for encrypted records
-      const hasEncrypted = logsData.some(
-        (l) => (l.encrypt_version ?? (l.encrypted_payload ? 1 : 0)) > 0
-      );
-
-      if (hasEncrypted) {
-        if (!e2ee.isProfileUnlocked(profileId)) {
-          try {
-            await e2ee.unlockProfile(profileId);
-          } catch (unlockErr) {
-            console.warn("[LogExport] Auto-unlock attempt failed or was cancelled:", unlockErr);
-          }
-        }
-
-        logsData = await e2ee.decryptLogsBatch(profileId, logsData);
-
-        const stillEncrypted = logsData.some(
-          (l) => (l.encrypt_version ?? (l.encrypted_payload ? 1 : 0)) > 0 || l.domain === "[Encrypted]"
-        );
-
-        if (stillEncrypted) {
-          toasterRef?.current?.show({
-            message: t("logs.e2eeLockedExportWarning", "Some logs are encrypted and currently locked; the exported file may contain encrypted placeholders."
-            ),
-            intent: Intent.WARNING,
-            icon: "lock"
-          });
-        }
-      }
-
-      // 4. Background caching: Populate decrypted server logs into local SQLite for fast subsequent access
-      if (isRemote && logsData.length > 0) {
-        void localDb.batchInsertLogs(profileId, logsData).catch((cacheErr) => {
-          console.warn("[LogExport] Failed to cache exported logs into local SQLite:", cacheErr);
-        });
-      }
-
-      // 5. Serialize to CSV and trigger file download
       const csvContent = generateCSV(logsData);
       const filename = buildExportFilename(
         profileId,
-        logsData[0].timestamp,
-        logsData[logsData.length - 1].timestamp,
+        logsData[0]?.timestamp ?? until,
+        logsData[logsData.length - 1]?.timestamp ?? since,
         params
       );
       downloadCSV(csvContent, filename);

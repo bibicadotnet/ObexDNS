@@ -1,5 +1,5 @@
 import { Context, DNSQuery, ProfileSettings, ResolutionResult } from "../../types";
-import { fetchGeoIP, resolveClientGeoCountry } from "../../utils/geoip";
+import { fetchGeoIP, resolveClientGeoCountry, type GeoIP } from "../../utils/geoip";
 import { isFailureReply } from "../../utils/dns";
 import { createThrottledWarn } from "../../utils/throttledWarn";
 import { dnsCache, getProfileGeneration } from "../cache";
@@ -59,7 +59,8 @@ export function recordSuccessAndCache(
       // would have been logged for this profile. Profile setting changes clear dnsCache.
       countHits: !context.noLog && isLogPolicyEnabled(settings, action),
       destCountryCode: null,
-      destCountry: null
+      destCountry: null,
+      destIsp: null
     };
     dnsCache.set(ecsScope ? `${baseKey}|${ecsScope}` : baseKey, cacheEntry);
   }
@@ -100,10 +101,16 @@ export function recordSuccessAndCache(
           : destGeo?.anycast
             ? "Anycast"
             : null;
+        const destIsp = destGeo?.isp || destGeo?.org || null;
 
-        if (cacheEntry && destCountryCode) {
-          cacheEntry.destCountryCode = destCountryCode;
-          cacheEntry.destCountry = destCountry;
+        if (cacheEntry) {
+          if (destCountryCode) {
+            cacheEntry.destCountryCode = destCountryCode;
+            cacheEntry.destCountry = destCountry;
+          }
+          if (destIsp) {
+            cacheEntry.destIsp = destIsp;
+          }
         }
 
         enqueueLog(
@@ -118,10 +125,10 @@ export function recordSuccessAndCache(
             action,
             reason: effectiveReason,
             answer: parsedAnswers.map((a) => a.data).join(", "),
-            dest_geoip: destGeo ? JSON.stringify(destGeo) : "",
+            dest_geoip: serializeSlimDestGeo(destGeo),
             dest_country_code: destCountryCode,
             dest_country: destCountry,
-            dest_isp: destGeo?.isp || null,
+            dest_isp: destIsp,
             upstream: rawUpstreamUrl,
             latency,
             ecs
@@ -138,6 +145,41 @@ export function recordSuccessAndCache(
 }
 
 const warnUpstream = createThrottledWarn("[Upstream]");
+
+/**
+ * Serializes only the fields needed for Log Details / Workers fallback without repeating
+ * columns already materialized (`dest_country_code`, `dest_country`, `dest_isp`) or unused fields.
+ */
+export function serializeSlimDestGeo(destGeo: GeoIP | null): string {
+  if (!destGeo) return "";
+  const compact: Record<string, unknown> = {};
+  if (destGeo.continent_code) compact.continent_code = destGeo.continent_code;
+  if (destGeo.region) compact.region = destGeo.region;
+  if (destGeo.city) compact.city = destGeo.city;
+  if (destGeo.timezone) compact.timezone = destGeo.timezone;
+  if (typeof destGeo.latitude === "number" && Number.isFinite(destGeo.latitude)) {
+    compact.latitude = Math.round(destGeo.latitude * 10000) / 10000;
+  }
+  if (typeof destGeo.longitude === "number" && Number.isFinite(destGeo.longitude)) {
+    compact.longitude = Math.round(destGeo.longitude * 10000) / 10000;
+  }
+  if (destGeo.org && destGeo.isp && destGeo.org !== destGeo.isp) compact.org = destGeo.org;
+  if (destGeo.as) compact.as = destGeo.as;
+  if (destGeo.as_domain) compact.as_domain = destGeo.as_domain;
+  if (destGeo.anycast) compact.anycast = true;
+  if (destGeo.proxy) {
+    const compactProxy: Record<string, true> = {};
+    let hasFlag = false;
+    for (const [k, v] of Object.entries(destGeo.proxy)) {
+      if (v === true) {
+        compactProxy[k] = true;
+        hasFlag = true;
+      }
+    }
+    if (hasFlag) compact.proxy = compactProxy;
+  }
+  return Object.keys(compact).length > 0 ? JSON.stringify(compact) : "";
+}
 
 /** Host and port of the upstream only: the path of a DoH URL often carries the account's token. */
 function upstreamHost(target: string | undefined): string {

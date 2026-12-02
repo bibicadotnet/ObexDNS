@@ -66,7 +66,7 @@ async function main(): Promise<void> {
       const model = new LogRetentionModel(db);
       console.log = () => {};
       // chunkSize 7 forces many delete chunks
-      const deletedRes = await model.cleanupGlobal(30, 1000, 0, {}, { maxLogsPerProfile: 100, chunkSize: 7 });
+      const deletedRes = await model.cleanupGlobal(30, 1000, 0, { maxLogsPerProfile: 100, chunkSize: 7 });
       const deleted = deletedRes.deleted;
       console.log = quiet;
 
@@ -80,7 +80,7 @@ async function main(): Promise<void> {
 
       // Idempotent: a second run has nothing to do
       console.log = () => {};
-      const again = (await model.cleanupGlobal(30, 1000, 0, {}, { maxLogsPerProfile: 100 })).deleted;
+      const again = (await model.cleanupGlobal(30, 1000, 0, { maxLogsPerProfile: 100 })).deleted;
       console.log = quiet;
       assert.strictEqual(again, 0, 'second run deletes nothing');
       assert.strictEqual(countLogs(db, 'big'), 100);
@@ -88,7 +88,7 @@ async function main(): Promise<void> {
       // Disabled when cap is 0 / omitted
       addLogs(db, 'big', 50, recent + 1000, 500000);
       console.log = () => {};
-      assert.strictEqual((await model.cleanupGlobal(30, 1000, 0, {}, { maxLogsPerProfile: 0 })).deleted, 0);
+      assert.strictEqual((await model.cleanupGlobal(30, 1000, 0, { maxLogsPerProfile: 0 })).deleted, 0);
       assert.strictEqual((await model.cleanupGlobal(30, 1000, 0)).deleted, 0);
       console.log = quiet;
       assert.strictEqual(countLogs(db, 'big'), 150, 'no cap means no trimming');
@@ -108,7 +108,7 @@ async function main(): Promise<void> {
       for (let i = 0; i < 60; i++) ins.run(NOW - 120, i + 1); // 60 rows, identical timestamp
       db.rawDb.exec('COMMIT');
       console.log = () => {};
-      const deleted = (await new LogRetentionModel(db).cleanupGlobal(30, 1000, 0, {}, { maxLogsPerProfile: 25, chunkSize: 10 })).deleted;
+      const deleted = (await new LogRetentionModel(db).cleanupGlobal(30, 1000, 0, { maxLogsPerProfile: 25, chunkSize: 10 })).deleted;
       console.log = quiet;
       assert.strictEqual(deleted, 35);
       assert.strictEqual(countLogs(db, 'p'), 25, 'exactly the cap remains even with identical timestamps');
@@ -161,7 +161,7 @@ async function main(): Promise<void> {
       addLogs(db, 'p', 100, NOW - 5 * DAY); // 100 expired rows
       addLogs(db, 'p', 300, NOW - 60, 100000); // 300 fresh rows; after the 100 expired are gone, 100 are over the cap of 200
       console.log = () => {};
-      const deleted = (await new LogRetentionModel(db).cleanupGlobal(30, 1000, 20000, {}, { maxLogsPerProfile: 200 })).deleted;
+      const deleted = (await new LogRetentionModel(db).cleanupGlobal(30, 1000, 20000, { maxLogsPerProfile: 200 })).deleted;
       console.log = quiet;
       const counted = (db.rawDb.prepare("SELECT value FROM system_settings WHERE key = 'log_cleanup_daily_count'").get() as { value: string }).value;
       assert.strictEqual(counted, '100', 'daily counter only includes retention-based deletions');

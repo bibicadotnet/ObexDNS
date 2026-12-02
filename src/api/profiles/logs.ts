@@ -67,7 +67,6 @@ export async function handleProfileLogsAndAnalyticsRequest(
 
     if (request.method === 'DELETE') {
       await logModel.deleteByProfile(profileId);
-      await logModel.kemKeys.cleanupProfileOrphans(profileId, 0);
       if (env.CF_ZONE_ID && env.CF_PURGE_TOKEN) {
         ctx.waitUntil(pipelineCache.purgeTags(env, [`analytics-${profileId}`]).catch(() => {}));
       }
@@ -162,7 +161,6 @@ export async function handleProfileLogsAndAnalyticsRequest(
       if (
         isLocalGeoReady() &&
         logDetail.client_ip &&
-        logDetail.client_ip !== "[Encrypted]" &&
         isPublicInternetIP(logDetail.client_ip)
       ) {
         const clientGeo = await fetchGeoIP(logDetail.client_ip).catch(() => null);
@@ -284,7 +282,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
         exact || urlParams.get('search') || urlParams.get('dest_country') || urlParams.get('isp') || urlParams.get('status')
       );
       const answeredFromPlan = subResource === 'summary' ? !summaryFiltered
-        : ['trend', 'top_allowed', 'top_blocked', 'clients', 'destinations'].includes(subResource);
+        : ['trend', 'top_allowed', 'top_blocked', 'clients', 'destinations', 'isps'].includes(subResource);
       if (analyticsWindow.tooOld && answeredFromPlan) {
         // Nothing can be counted exactly in this window: skip the queries instead of running them to get zero rows.
         return new Response(JSON.stringify([]), {

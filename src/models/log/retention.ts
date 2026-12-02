@@ -1,7 +1,6 @@
 import { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
 import { Env } from "../../types";
 import { SystemSettingsModel } from "../systemSettings";
-import { KemKeyModel } from "../kemKey";
 import { yieldToEventLoop } from "../../utils/yieldToEventLoop";
 import { envNumber } from "../../utils/envNumber";
 import { hitRetentionCutoff } from "./aggregation";
@@ -78,8 +77,6 @@ export class LogRetentionModel {
    * @param maxRetentionDays - Hard cap on log retention days (default 30).
    * @param batchLimit - Maximum total log rows deleted across all profiles in this run (default 1000).
    * @param dailyBudget - Maximum total log rows deleted across all profiles per day (default 20000).
-   * @param orphanKeyOptions - Orphaned kem_keys cleanup tuning: minimum key age in seconds (default 86400)
-   *   and max keys deleted per run (default 100).
    * @param capOptions - Optional hard cap on stored rows per profile. When `maxLogsPerProfile` > 0, the oldest
    *   rows beyond that count are deleted (in chunks of `chunkSize`, default 20000, yielding to the event loop
    *   between chunks). This trimming is NOT limited by batchLimit / dailyBudget and does not consume the daily
@@ -92,12 +89,9 @@ export class LogRetentionModel {
     maxRetentionDays = 30,
     batchLimit = 1000,
     dailyBudget = 20000,
-    orphanKeyOptions: { safetyWindowSec?: number; batchLimit?: number } = {},
     capOptions: { maxLogsPerProfile?: number; chunkSize?: number; yieldSleepMs?: number } = {},
     roleOptions: { normalUserMaxDays?: number; adminMaxDays?: number } = {}
   ): Promise<CleanupResult> {
-    const orphanSafetyWindowSec = orphanKeyOptions.safetyWindowSec ?? 86400;
-    const orphanBatchLimit = orphanKeyOptions.batchLimit ?? 100;
     let totalDeleted = 0;
     // Profiles that really lost rows in this run (retention, row cap, orphan purge).
     const affectedProfiles = new Map<string, number>();
@@ -192,8 +186,8 @@ export class LogRetentionModel {
           // shorter life of their own (HIT_RETENTION_SEC), but never outlive the profile's retention.
           // Analytics aligns any window edge older than that to whole hours (see planRollupQuery).
           const hitThreshold = Math.max(threshold, hitRetentionCutoff());
-          const METRIC_TYPES = ['action', 'client', 'dest', 'domain'] as const;
-          const HIT_METRIC_TYPES = ['hit_action', 'hit_client', 'hit_dest', 'hit_domain'] as const;
+          const METRIC_TYPES = ['action', 'client', 'dest', 'domain', 'isp'] as const;
+          const HIT_METRIC_TYPES = ['hit_action', 'hit_client', 'hit_dest', 'hit_domain', 'hit_isp'] as const;
           for (const [metrics, cutoff] of [[METRIC_TYPES, threshold], [HIT_METRIC_TYPES, hitThreshold]] as const) {
             for (const metric of metrics) {
               rollupStatements.push(
@@ -324,39 +318,6 @@ export class LogRetentionModel {
         for (const [id, before] of Object.entries(capped.clearBefore)) noteAffected(id, before);
       }
       totalDeleted = newlyDeletedLogs + cappedDeleted;
-
-      // ── Orphan kem_keys cleanup (Zero Dependents) ───────────────────────────
-      // Automatically purges kem_keys that have zero referencing logs in D1,
-      // strictly ensuring keys with active dependent logs are preserved regardless of age.
-      // Performance optimization: only run orphan key cleanup if logs were actually purged
-      // in this run (newlyDeletedLogs > 0), OR once a day during the first UTC run.
-      // This eliminates redundant subqueries during normal hours when zero logs were deleted.
-      let isDailyOrphanCheckDue = false;
-      try {
-        const lastOrphanCleanupDate = await this.settingsModel.get("kem_orphan_cleanup_date");
-        if (lastOrphanCleanupDate !== todayDate) {
-          isDailyOrphanCheckDue = true;
-        }
-      } catch {
-        // Fallback to checking newlyDeletedLogs only
-      }
-
-      if (totalDeleted > 0 || isDailyOrphanCheckDue) {
-        try {
-          const kemKeyModel = new KemKeyModel(this.db);
-          const deletedOrphanKeys = await kemKeyModel.cleanupOrphans(orphanSafetyWindowSec, orphanBatchLimit);
-          if (isDailyOrphanCheckDue) {
-            await this.settingsModel.set("kem_orphan_cleanup_date", todayDate).catch(() => {});
-          }
-          if (deletedOrphanKeys > 0) {
-            console.log(
-              `[LogRetentionModel] Cleaned up ${deletedOrphanKeys} orphaned kem_keys with zero referencing logs.`
-            );
-          }
-        } catch (kemErr) {
-          console.warn("[LogRetentionModel] Failed to cleanup orphaned kem_keys:", kemErr);
-        }
-      }
 
       // ── Orphan logs & rollups cleanup (Deleted Profiles) ──────────────────────
       // Uses SQLite loose index scan (recursive CTE, ~0.5ms) over clustered PRIMARY KEY (profile_id, timestamp, id)

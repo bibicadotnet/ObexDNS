@@ -106,7 +106,7 @@ async function main(): Promise<void> {
     rollup(db, "r7", "action", CUR_HOUR - 8 * DAY, "k", "", 1);
 
     const retention = new LogRetentionModel(db);
-    await retention.cleanupGlobal(30, 0, 0, {}, { chunkSize: 100, yieldSleepMs: 0 });
+    await retention.cleanupGlobal(30, 0, 0, { chunkSize: 100, yieldSleepMs: 0 });
 
     for (const m of hitMetrics) {
       assert.strictEqual(hitCount(db, "r7", m, NOW - 3 * DAY - ((NOW - 3 * DAY) % 60)), 0, `${m}: 3 days old is gone (7d profile)`);
@@ -274,7 +274,7 @@ async function main(): Promise<void> {
       rollup(db, "keep", "action", CUR_HOUR, "PASS", "", 100);
       rollup(db, "keep", "hit_action", headMinute, "PASS", "", 5);
       addProfile(db, "keep", 7);
-      await retention.cleanupGlobal(30, 0, 0, {}, { chunkSize: 100, yieldSleepMs: 0 });
+      await retention.cleanupGlobal(30, 0, 0, { chunkSize: 100, yieldSleepMs: 0 });
       assert.strictEqual(hitCount(db, "keep", "hit_action", headMinute), 5, "24h head minute survives the cleanup");
       assert.strictEqual(total(await analytics.getSummary("keep", since, NOW)), 105);
       console.log("  ok: cleanup keeps every minute bucket a 24h range reads");

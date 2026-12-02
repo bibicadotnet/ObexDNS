@@ -19,11 +19,10 @@ import {
   getSubstituteInfo,
   getProfileAccessPoints,
   getProfileDetails,
-  getDomainGeoLocation,
+  getServerInfo,
   resolveDomainDnsIps,
-  isDummyOrPlaceholderDomain,
+  type ServerInfo,
 } from "../../services";
-import { getFlagEmoji } from "../../utils/getFlagEmoji";
 
 export const SetupView: React.FC<SetupViewProps> = ({ profileId, profileKey, profileName, toasterRef }) => {
   const isMobile = useIsMobile();
@@ -78,10 +77,9 @@ export const SetupView: React.FC<SetupViewProps> = ({ profileId, profileKey, pro
   const dohUrl = `${window.location.origin}/${activeToken}`;
   const [clientInfo, setClientInfo] = useState<ClientInfo | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [showIp, setShowIp] = useState(true);
-  const [showLocation, setShowLocation] = useState(true);
   const [traceInfo, setTraceInfo] = useState<{ colo: string; raw: string } | null>(null);
-  const [edgeLocation, setEdgeLocation] = useState<string | null>(null);
+  const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
+  const [loadingServerInfo, setLoadingServerInfo] = useState(false);
   const [domainIps, setDomainIps] = useState<{ ipv4: string[]; ipv6: string[] }>({ ipv4: [], ipv6: [] });
   const [verifyResult, setVerifyResult] = useState<{
     success: boolean;
@@ -101,11 +99,24 @@ export const SetupView: React.FC<SetupViewProps> = ({ profileId, profileKey, pro
   const handleVerify = async () => {
     setIsVerifying(true);
     setVerifyResult(null);
+    setServerInfo(null);
     try {
-      const [clientData, traceResult] = await Promise.all([
-        getClientInfo(),
-        getTraceInfo(),
-      ]);
+      const clientData = await getClientInfo();
+
+      const tracePromise = !clientData.isServerfull
+        ? getTraceInfo()
+        : Promise.resolve(null);
+
+      // Server info: 0 requests if SERVERFULL_LOCATION is configured; otherwise query backend /api/server-info
+      if (!clientData.serverLocation) {
+        setLoadingServerInfo(true);
+        getServerInfo()
+          .then((info) => setServerInfo(info))
+          .catch((e) => console.warn("Failed fetching server geo info:", e))
+          .finally(() => setLoadingServerInfo(false));
+      } else {
+        setLoadingServerInfo(false);
+      }
 
       // Fallback GeoIP lookup if country is still unknown
       if (clientData.ip && (clientData.country === "UNKNOWN" || !clientData.country)) {
@@ -120,11 +131,13 @@ export const SetupView: React.FC<SetupViewProps> = ({ profileId, profileKey, pro
               if (fallbackGeo.region) clientData.region = fallbackGeo.region;
               if (fallbackGeo.city) clientData.city = fallbackGeo.city;
               if (fallbackGeo.timezone?.id) clientData.timezone = fallbackGeo.timezone.id;
+              if (typeof fallbackGeo.latitude === "number") clientData.latitude = fallbackGeo.latitude;
+              if (typeof fallbackGeo.longitude === "number") clientData.longitude = fallbackGeo.longitude;
+              if (fallbackGeo.isp) clientData.isp = fallbackGeo.isp;
               if (fallbackGeo.connection?.org) clientData.asOrganization = fallbackGeo.connection.org;
               if (fallbackGeo.as_domain || fallbackGeo.connection?.domain) {
                 clientData.asDomain = fallbackGeo.as_domain || fallbackGeo.connection?.domain;
               }
-              if (fallbackGeo.confidence) clientData.confidence = fallbackGeo.confidence;
               if (fallbackGeo.anycast) clientData.anycast = fallbackGeo.anycast;
               if (fallbackGeo.proxy) clientData.proxy = fallbackGeo.proxy;
               if (!clientData.asn && typeof fallbackGeo.connection?.asn === "string") {
@@ -139,47 +152,10 @@ export const SetupView: React.FC<SetupViewProps> = ({ profileId, profileKey, pro
       }
 
       setClientInfo(clientData);
-      setTraceInfo(traceResult);
+      tracePromise.then((tRes) => setTraceInfo(tRes)).catch(() => {});
 
       if (clientData.timezone && clientData.timezone !== "UNKNOWN") {
         setSystemTimeZone(clientData.timezone);
-      }
-
-      // Determine active target domain for DNS IP resolution & Geo location
-      // Avoid RFC 2606 dummy placeholders (e.g. dns.example.com)
-      const isLocalHost = (
-        window.location.hostname === "localhost" ||
-        window.location.hostname === "127.0.0.1" ||
-        window.location.hostname === "::1" ||
-        window.location.hostname.startsWith("192.168.") ||
-        window.location.hostname.startsWith("10.") ||
-        /^172\.(1[6-9]|2\d|3[01])\./.test(window.location.hostname)
-      );
-
-      const hasValidDotDomain = Boolean(
-        clientData.dotDomain && !isDummyOrPlaceholderDomain(clientData.dotDomain)
-      );
-
-      const domainToResolve = (isLocalHost && hasValidDotDomain)
-        ? clientData.dotDomain!
-        : (hasValidDotDomain ? clientData.dotDomain! : (window.location.hostname || ""));
-
-      // Server location: use custom SERVERFULL_LOCATION if configured, otherwise dynamically resolve
-      if (clientData.serverLocation) {
-        const parts = clientData.serverLocation.split(",").map((s) => s.trim());
-        if (parts.length >= 2) {
-          const name = parts[0];
-          const cc = parts[1];
-          const flag = getFlagEmoji(cc);
-          setEdgeLocation(`${name} ${flag}`);
-        } else {
-          setEdgeLocation(clientData.serverLocation);
-        }
-      } else {
-        // Fetch geographic location of the current domain from the frontend
-        getDomainGeoLocation(domainToResolve)
-          .then((loc) => setEdgeLocation(loc))
-          .catch((e) => console.warn("Failed fetching domain geo location:", e));
       }
 
       // Resolve IPv4 and IPv6 addresses for SUBSTITUTE_DOMAIN (for Windows 11 setup)
@@ -271,12 +247,10 @@ export const SetupView: React.FC<SetupViewProps> = ({ profileId, profileKey, pro
         handleVerify={handleVerify}
         isMobile={isMobile}
         clientInfo={clientInfo}
-        showIp={showIp}
-        setShowIp={setShowIp}
-        showLocation={showLocation}
-        setShowLocation={setShowLocation}
         traceInfo={traceInfo}
-        edgeLocation={edgeLocation}
+        serverInfo={serverInfo}
+        loadingServerInfo={loadingServerInfo}
+        onCopy={copyToClipboard}
       />
 
       <AccessPointCard

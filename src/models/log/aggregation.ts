@@ -1,7 +1,13 @@
 import { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
 import { SystemSettingsModel } from "../systemSettings";
 import { ResolutionLog } from "../../types";
-import { destCountryCodeExpr, destCountryNameExpr, hasDestCountryExpr } from "./geoSql";
+import {
+  destCountryCodeExpr,
+  destCountryNameExpr,
+  destIspExpr,
+  hasDestCountryExpr,
+  hasDestIspExpr
+} from "./geoSql";
 
 /** One pre-aggregated hourly_rollups row delta (added to the stored count on conflict). */
 export interface RollupItem {
@@ -247,23 +253,28 @@ export class LogAggregationModel {
   }
 
   /**
-   * Generates atomic UPSERT statements for in-flight log micro-batches before sensitive data encryption.
+   * Generates atomic UPSERT statements for in-flight log micro-batches.
    * Aggregates occurrences in-memory by (profile_id, metric_type, hour_timestamp, key, sub_key, access_point_id)
    * to drastically reduce database write row count.
    *
-   * @param logs - Array of raw unencrypted resolution logs.
-   * @param actionOnlyProfileIds - Profiles with E2EE enabled: only the privacy-neutral `action`
-   *   totals are rolled up for them. Domains, client IPs and destination countries are plaintext at
-   *   this point and must never reach the server-side rollup table.
+   * @param logs - Array of raw resolution logs.
    * @returns Array of D1PreparedStatements to be committed atomically with log batch.
    */
   createRollupUpsertStatements(
-    logs: ResolutionLog[],
-    actionOnlyProfileIds?: ReadonlySet<string>
+    logs: ResolutionLog[]
   ): D1PreparedStatement[] {
     if (!logs || logs.length === 0) return [];
 
     const map = new Map<string, RollupItem>();
+    const bump = (item: RollupItem): void => {
+      const k = `${item.profileId}|${item.metricType}|${item.hourTimestamp}|${item.key}|${item.subKey}|${item.accessPointId}`;
+      const existing = map.get(k);
+      if (existing) {
+        existing.count += item.count;
+      } else {
+        map.set(k, item);
+      }
+    };
 
     for (const log of logs) {
       if (!log.profile_id) continue;
@@ -272,97 +283,87 @@ export class LogAggregationModel {
 
       // 1. Action metric (for traffic summary and trend)
       if (log.action) {
-        const actionKey = `${log.profile_id}|action|${hourTs}|${log.action}||${apId}`;
-        const existing = map.get(actionKey);
-        if (existing) {
-          existing.count++;
-        } else {
-          map.set(actionKey, {
-            profileId: log.profile_id,
-            metricType: 'action',
-            hourTimestamp: hourTs,
-            key: log.action,
-            subKey: '',
-            accessPointId: apId,
-            count: 1
-          });
-        }
+        bump({
+          profileId: log.profile_id,
+          metricType: 'action',
+          hourTimestamp: hourTs,
+          key: log.action,
+          subKey: '',
+          accessPointId: apId,
+          count: 1
+        });
       }
 
-      // E2EE profiles: nothing beyond the action totals may be stored in plaintext.
-      if (actionOnlyProfileIds?.has(log.profile_id)) continue;
-
       // 2. Domain metric (for top allowed and blocked domains)
-      if (log.domain && log.domain !== '[Encrypted]') {
-        const domainKey = `${log.profile_id}|domain|${hourTs}|${log.domain}|${log.action || ''}|${apId}`;
-        const existing = map.get(domainKey);
-        if (existing) {
-          existing.count++;
-        } else {
-          map.set(domainKey, {
-            profileId: log.profile_id,
-            metricType: 'domain',
-            hourTimestamp: hourTs,
-            key: log.domain,
-            subKey: log.action || '',
-            accessPointId: apId,
-            count: 1
-          });
-        }
+      if (log.domain) {
+        bump({
+          profileId: log.profile_id,
+          metricType: 'domain',
+          hourTimestamp: hourTs,
+          key: log.domain,
+          subKey: log.action || '',
+          accessPointId: apId,
+          count: 1
+        });
       }
 
       // 3. Client IP & geo country metric (for client device analytics)
-      if (log.client_ip && log.client_ip !== '[Encrypted]') {
-        const geoCountry = log.geo_country || '';
-        const clientKey = `${log.profile_id}|client|${hourTs}|${log.client_ip}|${geoCountry}|${apId}`;
-        const existing = map.get(clientKey);
-        if (existing) {
-          existing.count++;
-        } else {
-          map.set(clientKey, {
-            profileId: log.profile_id,
-            metricType: 'client',
-            hourTimestamp: hourTs,
-            key: log.client_ip,
-            subKey: geoCountry,
-            accessPointId: apId,
-            count: 1
-          });
-        }
+      if (log.client_ip) {
+        bump({
+          profileId: log.profile_id,
+          metricType: 'client',
+          hourTimestamp: hourTs,
+          key: log.client_ip,
+          subKey: log.geo_country || '',
+          accessPointId: apId,
+          count: 1
+        });
       }
 
-      // 4. Destination country (or ANYCAST sentinel) metric (for geo destination analytics)
+      // 4. Destination country & ISP metrics (for geo/ISP analytics)
       let destCode = log.dest_country_code || '';
       let destCountry = log.dest_country || '';
-      if (!destCode && log.dest_geoip && log.dest_geoip.startsWith('{')) {
+      let destIsp = log.dest_isp || '';
+      if ((!destCode || !destIsp) && log.dest_geoip && log.dest_geoip.startsWith('{')) {
         try {
           const parsed = JSON.parse(log.dest_geoip);
-          if (parsed.country_code) {
-            destCode = parsed.country_code;
-            destCountry = parsed.country || destCountry;
-          } else if (parsed.anycast) {
-            destCode = 'ANYCAST';
-            destCountry = 'Anycast';
+          if (!destCode) {
+            if (parsed.country_code) {
+              destCode = parsed.country_code;
+              destCountry = parsed.country || destCountry;
+            } else if (parsed.anycast) {
+              destCode = 'ANYCAST';
+              destCountry = 'Anycast';
+            }
+          }
+          if (!destIsp) {
+            destIsp = parsed.isp || parsed.org || '';
           }
         } catch {}
       }
-      if (destCode) {
-        const codeUpper = destCode.toUpperCase();
-        const destKey = `${log.profile_id}|dest|${hourTs}|${codeUpper}|${destCountry}|${apId}`;
-        const existing = map.get(destKey);
-        if (existing) {
-          existing.count++;
-        } else {
-          map.set(destKey, {
-            profileId: log.profile_id,
-            metricType: 'dest',
-            hourTimestamp: hourTs,
-            key: codeUpper,
-            subKey: destCountry,
-            accessPointId: apId,
-            count: 1
-          });
-        }
+
+      const codeUpper = destCode ? destCode.toUpperCase() : '';
+      if (codeUpper) {
+        bump({
+          profileId: log.profile_id,
+          metricType: 'dest',
+          hourTimestamp: hourTs,
+          key: codeUpper,
+          subKey: destCountry,
+          accessPointId: apId,
+          count: 1
+        });
+      }
+      if (destIsp) {
+        bump({
+          profileId: log.profile_id,
+          metricType: 'isp',
+          hourTimestamp: hourTs,
+          key: destIsp,
+          subKey: codeUpper,
+          accessPointId: apId,
+          count: 1
+        });
       }
     }
 
@@ -432,6 +433,13 @@ export class LogAggregationModel {
    */
   async getLatestDestinationRollupHour(profileId: string): Promise<number | null> {
     return this.getLatestRollupHour(profileId, 'dest');
+  }
+
+  /**
+   * Retrieves the latest completed hour timestamp aggregated in hourly_rollups for destination ISPs.
+   */
+  async getLatestIspRollupHour(profileId: string): Promise<number | null> {
+    return this.getLatestRollupHour(profileId, 'isp');
   }
 
   /**
@@ -527,7 +535,7 @@ export class LogAggregationModel {
                 COUNT(*) AS count
             FROM logs
             WHERE profile_id = ? AND timestamp >= ? AND timestamp < ?
-              AND client_ip IS NOT NULL AND client_ip != '' AND client_ip != '[Encrypted]'
+              AND client_ip IS NOT NULL AND client_ip != ''
             GROUP BY (timestamp / 3600) * 3600, client_ip, COALESCE(geo_country, ''), COALESCE(access_point_id, '')
             ON CONFLICT (profile_id, metric_type, hour_timestamp, key, sub_key, access_point_id)
             DO UPDATE SET count = count + excluded.count
@@ -567,12 +575,34 @@ export class LogAggregationModel {
                 COUNT(*) AS count
             FROM logs
             WHERE profile_id = ? AND timestamp >= ? AND timestamp < ?
-              AND domain IS NOT NULL AND domain != '' AND domain != '[Encrypted]'
+              AND domain IS NOT NULL AND domain != ''
             GROUP BY (timestamp / 3600) * 3600, domain, action, COALESCE(access_point_id, '')
             HAVING COUNT(*) >= ?
             ON CONFLICT (profile_id, metric_type, hour_timestamp, key, sub_key, access_point_id)
             DO UPDATE SET count = count + excluded.count
-          `).bind(profile.id, profile.id, effectiveSince, effectiveUntil, minDomainCount)
+          `).bind(profile.id, profile.id, effectiveSince, effectiveUntil, minDomainCount),
+
+          // 5. Destination ISP rollups (key = ISP name, sub_key = uppercase country code or '')
+          this.db.prepare(`
+            INSERT INTO hourly_rollups (profile_id, metric_type, hour_timestamp, key, sub_key, access_point_id, count)
+            SELECT
+                ?,
+                'isp',
+                (timestamp / 3600) * 3600 AS hour_timestamp,
+                ${destIspExpr()} AS key,
+                COALESCE(${destCountryCodeExpr()}, '') AS sub_key,
+                COALESCE(access_point_id, '') AS access_point_id,
+                COUNT(*) AS count
+            FROM logs
+            WHERE profile_id = ? AND timestamp >= ? AND timestamp < ?
+              AND ${hasDestIspExpr()}
+            GROUP BY (timestamp / 3600) * 3600,
+                     ${destIspExpr()},
+                     COALESCE(${destCountryCodeExpr()}, ''),
+                     COALESCE(access_point_id, '')
+            ON CONFLICT (profile_id, metric_type, hour_timestamp, key, sub_key, access_point_id)
+            DO UPDATE SET count = count + excluded.count
+          `).bind(profile.id, profile.id, effectiveSince, effectiveUntil)
         ];
 
         const results = await this.db.batch(statements);

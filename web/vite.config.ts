@@ -52,46 +52,6 @@ const gitCommit = process.env.VITE_APP_GIT_COMMIT || getGitCommit()
 const appVersion = `${gitTag}-${gitCommit}`
 
 /**
- * Compiles/emits SQLite WASM OPFS async proxy worker directly into the build output
- * without placing any raw .js files into the source tree or public directory.
- */
-function sqliteWasmPlugin(): Plugin {
-  return {
-    name: 'sqlite-wasm-assets',
-    generateBundle(this: any) {
-      const src = path.resolve(__dirname, 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3-opfs-async-proxy.js')
-      if (fs.existsSync(src)) {
-        const source = fs.readFileSync(src, 'utf-8')
-        this.emitFile({
-          type: 'asset',
-          fileName: 'assets/sqlite3-opfs-async-proxy.js',
-          source,
-        })
-        this.emitFile({
-          type: 'asset',
-          fileName: 'sqlite3-opfs-async-proxy.js',
-          source,
-        })
-      }
-    },
-    configureServer(server: any) {
-      server.middlewares.use((req: any, res: any, next: any) => {
-        if (req.url === '/assets/sqlite3-opfs-async-proxy.js' || req.url === '/sqlite3-opfs-async-proxy.js') {
-          const src = path.resolve(__dirname, 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3-opfs-async-proxy.js')
-          if (fs.existsSync(src)) {
-            res.setHeader('Content-Type', 'application/javascript; charset=utf-8')
-            res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
-            res.end(fs.readFileSync(src))
-            return
-          }
-        }
-        next()
-      })
-    }
-  }
-}
-
-/**
  * Replaces @blueprintjs/icons' `allPaths` module with src/shims/blueprint-allPaths.ts.
  *
  * The real module statically imports the path data of EVERY 16px and 20px icon, which
@@ -124,7 +84,6 @@ export default defineConfig({
   },
   plugins: [
     blueprintAllPathsShim(),
-    sqliteWasmPlugin(),
     react(),
     VitePWA({
       strategies: 'injectManifest',
@@ -173,12 +132,6 @@ export default defineConfig({
       }
     }
   },
-  optimizeDeps: {
-    exclude: ['@sqlite.org/sqlite-wasm'],
-  },
-  worker: {
-    format: 'es',
-  },
   build: {
     outDir: '../static',
     emptyOutDir: true,
@@ -204,9 +157,6 @@ export default defineConfig({
             // Exclude recharts from the catch-all so it follows its lazy
             // dynamic-import chain (TrendChart chunk) and is not preloaded.
             if (id.includes('recharts') || id.includes('victory-vendor')) {
-              return undefined;
-            }
-            if (id.includes('@sqlite.org/sqlite-wasm')) {
               return undefined;
             }
             if (id.includes('i18next')) {

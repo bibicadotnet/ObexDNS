@@ -1,5 +1,3 @@
-import { Intent } from "@blueprintjs/core";
-
 export type GeoFlagKey =
   | "anycast"
   | "cdn"
@@ -30,20 +28,6 @@ export interface GeoProxyInput {
   is_anonymous?: boolean;
   [key: string]: unknown;
 }
-
-export const CONFIDENCE_INTENT: Record<GeoConfidence, Intent> = {
-  high: Intent.SUCCESS,
-  medium: Intent.PRIMARY,
-  low: Intent.WARNING,
-  none: Intent.NONE,
-};
-
-export const CONFIDENCE_LABEL_META: Record<GeoConfidence, { key: string; defaultLabel: string }> = {
-  high: { key: "logs.confidenceHigh", defaultLabel: "High confidence" },
-  medium: { key: "logs.confidenceMedium", defaultLabel: "Medium confidence" },
-  low: { key: "logs.confidenceLow", defaultLabel: "Low confidence" },
-  none: { key: "logs.confidenceNone", defaultLabel: "Global / Anycast" },
-};
 
 const FLAG_DEFS: ReadonlyArray<{
   proxyKey: keyof GeoProxyInput;
@@ -78,12 +62,6 @@ export function extractGeoFlags(opts: { anycast?: boolean; proxy?: GeoProxyInput
     }
   }
   return flags;
-}
-
-export function normalizeConfidence(value: unknown): GeoConfidence | undefined {
-  return value === "high" || value === "medium" || value === "low" || value === "none"
-    ? value
-    : undefined;
 }
 
 /** Quick client-side guard to avoid calling /api/geoip for private/local or placeholder IPs. */

@@ -2,7 +2,6 @@ import React, { useCallback, useMemo } from "react";
 import { HTMLTable, Tag } from "@blueprintjs/core";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
-import { Lock } from "lucide-react";
 import type {  LogEntry  } from "../types";
 import { DomainIcon } from "./DomainIcon";
 import { getFlagEmoji } from "../../../utils/getFlagEmoji";
@@ -90,33 +89,12 @@ export const LogsTable: React.FC<LogsTableProps> = ({
       key: "domain",
       header: t("logs.tableDomain"),
       headerClassName: "w-[26%]",
-      render: (log: LogEntry): React.ReactNode => {
-        const isEncrypted = (log.encrypt_version ?? 0) > 0 || Boolean(log.kem_key_id || log.encrypted_payload);
-        const isEncryptedLocked = isEncrypted && (!log.domain || log.domain === "[Encrypted]");
-        const isEncryptedUnlocked = isEncrypted && Boolean(log.domain && log.domain !== "[Encrypted]");
-
-        return (
-          <div className="flex items-center gap-2 truncate">
-            {isEncryptedLocked ? (
-              <Lock size={14} className="text-amber-500 shrink-0" />
-            ) : (
-              <DomainIcon domain={log.domain} />
-            )}
-            <span
-              className={clsx("font-bold text-sm truncate", {
-                "italic text-gray-400": isEncryptedLocked,
-              })}
-            >
-              {isEncryptedLocked ? t("logs.encryptedRecord", "[Encrypted Record]") : log.domain}
-            </span>
-            {isEncryptedUnlocked && (
-              <span title={t("settings.e2eeEnabled", "Enabled")} className="inline-flex items-center">
-                <Lock size={12} className="text-emerald-500 shrink-0 opacity-80" />
-              </span>
-            )}
-          </div>
-        );
-      },
+      render: (log: LogEntry): React.ReactNode => (
+        <div className="flex items-center gap-2 truncate">
+          <DomainIcon domain={log.domain} />
+          <span className="font-bold text-sm truncate">{log.domain}</span>
+        </div>
+      ),
     },
     {
       key: "answer",

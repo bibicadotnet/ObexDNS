@@ -14,6 +14,7 @@ import { initGeoIp } from '../src/serverfull/geoip';
 import { readGeoIpConfig } from '../src/serverfull/geoip/config';
 import { fetchGeoIP, isLocalGeoReady, resolveClientGeoCountry } from '../src/utils/geoip';
 import { handleSystemRequest } from '../src/api/system';
+import { serializeSlimDestGeo } from '../src/pipeline/resolver/observability';
 
 // ─── A tiny MMDB writer ──────────────────────────────────────────────────────
 
@@ -453,6 +454,53 @@ async function run() {
   assert.equal(clientInfoApi.asDomain, 'vnpt.vn');
   assert.equal(clientInfoApi.confidence, 'high');
   assert.equal(clientInfoApi.continentCode, 'AS');
+
+  // Verify lightweight lookupCountry fast path & /api/server-info
+  assert.equal(mergedService.lookupCountry('8.8.8.8'), 'VN');
+  assert.equal(mergedService.lookupCountry('1.1.1.1'), null);
+  assert.equal(await resolveClientGeoCountry(new Request('http://x'), '8.8.8.8'), 'VN');
+
+  const srvLocRes = (await (await handleSystemRequest(new Request('http://x/api/server-info'), {
+    SERVERFULL_LOCATION: 'BunnyCDN, SG'
+  } as any)).json()) as any;
+  assert.equal(srvLocRes.success, true);
+  assert.equal(srvLocRes.source, 'location');
+  assert.equal(srvLocRes.serverLocation, 'BunnyCDN, SG');
+  assert.equal(srvLocRes.country_code, undefined);
+
+  const srvDomainRes = (await (await handleSystemRequest(new Request('http://x/api/server-info'), {
+    SERVERFULL_DOT_DOMAIN: '74.125.200.132'
+  } as any)).json()) as any;
+  assert.equal(srvDomainRes.success, true);
+  assert.equal(srvDomainRes.source, 'domain');
+  assert.equal(srvDomainRes.country_code, 'SG');
+  assert.equal(srvDomainRes.local, true);
+
+  // Verify slim dest_geoip serialization strips redundant materialized columns & unused confidence
+  const slimJson = serializeSlimDestGeo({
+    country: 'United States',
+    country_code: 'US',
+    continent_code: 'NA',
+    city: 'Mountain View',
+    region: 'California',
+    timezone: 'America/Los_Angeles',
+    latitude: 37.4056789,
+    longitude: -122.0775123,
+    isp: 'Google LLC',
+    org: 'Google LLC',
+    as: 'AS15169 Google LLC',
+    as_domain: 'google.com',
+    confidence: 'high',
+    proxy: { is_hosting: true, is_vpn: false }
+  });
+  const slimParsed = JSON.parse(slimJson);
+  assert.equal(slimParsed.country, undefined);
+  assert.equal(slimParsed.country_code, undefined);
+  assert.equal(slimParsed.isp, undefined);
+  assert.equal(slimParsed.org, undefined);
+  assert.equal(slimParsed.confidence, undefined);
+  assert.equal(slimParsed.latitude, 37.4057);
+  assert.deepEqual(slimParsed.proxy, { is_hosting: true });
 
   // Verify SQLite destination analytics, client enrichment, & rollups separate ANYCAST from US
   const { initServerfullDb } = await import('../src/serverfull/db');

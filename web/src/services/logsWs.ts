@@ -1,12 +1,10 @@
 /**
  * @file logsWs.ts
  * @description Client-side WebSocket service for real-time DNS log streaming and gap synchronization.
- * Handles automatic reconnects, heartbeats, client-side E2EE decryption, and local SQLite ingestion.
+ * Handles automatic reconnects and heartbeats.
  */
 
 import type { LogEntry } from '../views/LogsView/types';
-import { localDb } from './localDb';
-import { e2ee } from './e2ee';
 import { getAccessToken, setAccessToken } from '../utils/token';
 import { refresh } from './auth';
 
@@ -90,7 +88,7 @@ class LogsWsService {
 
     try {
       this.ws = new WebSocket(wsUrl);
-      this.setupHandlers(this.ws, profileId);
+      this.setupHandlers(this.ws);
     } catch (err: unknown) {
       console.warn('[Logs WS] Connection creation failed:', err);
       this.scheduleReconnect();
@@ -212,7 +210,7 @@ class LogsWsService {
     return this.isConnected;
   }
 
-  private setupHandlers(ws: WebSocket, profileId: string): void {
+  private setupHandlers(ws: WebSocket): void {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.reconnectAttempts = 0;
@@ -244,12 +242,6 @@ class LogsWsService {
         const msg = JSON.parse(event.data as string) as LogWsMessage;
 
         if (msg.type === 'NEW_LOGS' && Array.isArray(msg.logs) && msg.logs.length > 0) {
-          // Decrypt any E2EE fields
-          const decryptedLogs = await e2ee.decryptLogsBatch(profileId, msg.logs);
-
-          // Ingest into local SQLite database
-          await localDb.batchInsertLogs(profileId, decryptedLogs);
-
           // Update cursor to newest entry
           if (msg.latestTimestamp) {
             this.lastTimestamp = Math.max(this.lastTimestamp, msg.latestTimestamp);
@@ -259,13 +251,10 @@ class LogsWsService {
           }
 
           // Notify UI listeners
-          this.newLogsListeners.forEach((fn) => fn(decryptedLogs));
+          this.newLogsListeners.forEach((fn) => fn(msg.logs!));
         } else if (msg.type === 'SYNC_DATA' && Array.isArray(msg.logs)) {
-          const decryptedLogs = await e2ee.decryptLogsBatch(profileId, msg.logs);
-          await localDb.batchInsertLogs(profileId, decryptedLogs);
-
           if (this.syncResolver) {
-            this.syncResolver(decryptedLogs);
+            this.syncResolver(msg.logs);
             this.syncResolver = null;
           }
         }

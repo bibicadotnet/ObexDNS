@@ -11,9 +11,9 @@ const db = new DatabaseSync(":memory:");
 db.exec(`CREATE TABLE logs (profile_id TEXT NOT NULL, timestamp INTEGER NOT NULL, id INTEGER NOT NULL, client_ip TEXT,
   geo_country TEXT, domain TEXT NOT NULL, record_type TEXT NOT NULL, action TEXT NOT NULL, reason TEXT, answer TEXT,
   dest_geoip TEXT, ecs TEXT, upstream TEXT, latency INTEGER, access_point_id TEXT, dest_country_code TEXT,
-  dest_country TEXT, dest_isp TEXT, encrypt_version INTEGER, kem_key_id TEXT, encrypted_payload TEXT,
+  dest_country TEXT, dest_isp TEXT,
   PRIMARY KEY (profile_id, timestamp, id)) WITHOUT ROWID;
-  CREATE TABLE access_points (id TEXT, name TEXT); CREATE TABLE kem_keys (id TEXT, kem_ct TEXT);`);
+  CREATE TABLE access_points (id TEXT, name TEXT);`);
 
 const ins = db.prepare("INSERT INTO logs (profile_id, timestamp, id, domain, record_type, action) VALUES ('p', ?, ?, 'a.com', 'A', ?)");
 for (let i = 1; i <= 1000; i++) ins.run(i, i, i % 250 === 0 ? "FAIL" : "PASS");

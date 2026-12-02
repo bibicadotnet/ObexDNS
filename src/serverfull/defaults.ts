@@ -588,14 +588,6 @@ SUBSTITUTE_DOMAIN=www.okx.com
 # Hạn mức xoá log tối đa cả ngày (24 giờ) (mặc định: 0 = không giới hạn trên Serverfull; chỉ Cloudflare D1 mới cần đặt hạn mức).
 # LOG_CLEANUP_DAILY_BUDGET=0
 
-# Minimum age in seconds before an unused log encryption key (kem_key) can be deleted (default: 86400 = 24 hours).
-# Thời gian tối thiểu (giây) một khoá mã hoá log vô thừa nhận phải tồn tại trước khi được xoá (mặc định: 86400 = 24 giờ).
-# LOG_ORPHAN_KEY_MIN_AGE_SEC=86400
-
-# Maximum unused log encryption keys deleted per cleanup cycle (default: 100).
-# Số lượng khoá mã hoá log vô thừa nhận tối đa bị xoá trong mỗi lượt dọn dẹp (mặc định: 100).
-# LOG_ORPHAN_KEY_BATCH_LIMIT=100
-
 # Minimum query count threshold for domain hourly rollup aggregation (default: 1, filters single-query noise domains).
 # Ngưỡng số lượng truy vấn tối thiểu của một tên miền để tổng hợp vào báo cáo thống kê theo giờ (mặc định: 1, lọc bỏ tên miền rác chỉ xuất hiện 1 lần).
 # DOMAIN_ROLLUP_MIN_COUNT=1

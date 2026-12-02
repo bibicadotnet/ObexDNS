@@ -36,9 +36,22 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
     let asOrganization = cf?.asOrganization || request.headers.get("CF-AS-Org") || "";
     let continentCode: string | undefined = cf?.continent || undefined;
     let asDomain: string | undefined;
+    let isp: string | undefined;
     let confidence: GeoIPConfidence | undefined;
     let anycast: boolean | undefined;
     let proxy: GeoIPProxyFlags | undefined;
+    let latitude: number | undefined =
+      typeof cf?.latitude === 'number'
+        ? cf.latitude
+        : typeof cf?.latitude === 'string' && Number.isFinite(Number(cf.latitude))
+          ? Number(cf.latitude)
+          : undefined;
+    let longitude: number | undefined =
+      typeof cf?.longitude === 'number'
+        ? cf.longitude
+        : typeof cf?.longitude === 'string' && Number.isFinite(Number(cf.longitude))
+          ? Number(cf.longitude)
+          : undefined;
 
     // Resolve via local GeoIP when ready (in-memory, zero external call) or when edge geolocation is missing
     if (!isPublicInternetIP(clientIp)) {
@@ -61,12 +74,15 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
           if (geo.region) region = geo.region;
           if (geo.city) city = geo.city;
           if (geo.timezone) timezone = geo.timezone;
+          if (geo.isp) isp = geo.isp;
           if (geo.org || geo.isp) asOrganization = geo.org || geo.isp || asOrganization;
           if (geo.continent_code) continentCode = geo.continent_code;
           if (geo.as_domain) asDomain = geo.as_domain;
           if (geo.confidence) confidence = geo.confidence;
           if (geo.anycast) anycast = geo.anycast;
           if (geo.proxy) proxy = geo.proxy;
+          if (typeof geo.latitude === 'number' && Number.isFinite(geo.latitude)) latitude = geo.latitude;
+          if (typeof geo.longitude === 'number' && Number.isFinite(geo.longitude)) longitude = geo.longitude;
           if (!asn && geo.as) {
             const asnMatch = geo.as.match(/^AS(\d+)/i);
             if (asnMatch) asn = Number(asnMatch[1]);
@@ -87,7 +103,10 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
       region: region || "UNKNOWN",
       city: city || "UNKNOWN",
       timezone: timezone || "UNKNOWN",
+      latitude,
+      longitude,
       asn: asn || 0,
+      isp,
       asOrganization: asOrganization || "UNKNOWN",
       asDomain,
       confidence,
@@ -227,6 +246,90 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
     return response;
   }
 
+  if (url.pathname === '/api/server-info') {
+    const configuredDomain = (env.SERVERFULL_DOT_DOMAIN || env.DOT_DOMAIN || '').trim();
+    const configuredLocation = env.SERVERFULL_LOCATION?.trim();
+    const isServerfull = isServerfullEnv(env);
+    const mode = isServerfull ? 'serverfull' : 'cloudflare';
+
+    if (configuredLocation) {
+      return jsonResponse({
+        success: true,
+        source: 'location',
+        serverLocation: configuredLocation,
+        domain: configuredDomain || null,
+        mode
+      });
+    }
+
+    const candidateDomain = isUsablePublicHost(configuredDomain)
+      ? configuredDomain
+      : isUsablePublicHost(url.hostname)
+        ? url.hostname
+        : '';
+
+    let fallbackDomainResult: { ip: string; geo: GeoIP } | null = null;
+
+    if (candidateDomain) {
+      let resolvedIp: string | undefined;
+      const cleanHost = candidateDomain.replace(/^\[|\]$/g, '');
+      if (isIPv4(cleanHost) || isIPv6(cleanHost)) {
+        if (isPublicInternetIP(cleanHost)) resolvedIp = cleanHost;
+      } else {
+        const preferNativeDns = typeof process !== 'undefined' && Boolean(process.versions?.node);
+        const resolved = await resolveHostIps(candidateDomain, preferNativeDns);
+        resolvedIp = [...resolved.ipv4, ...resolved.ipv6].find((ip) => isPublicInternetIP(ip));
+      }
+
+      if (resolvedIp) {
+        try {
+          const geo = await fetchGeoIP(resolvedIp);
+          if (geo) {
+            if (!isAnycastOrCdnGeo(geo)) {
+              return jsonResponse(
+                buildGeoApiPayload(resolvedIp, geo, isLocalGeoReady(), {
+                  source: 'domain',
+                  domain: candidateDomain,
+                  mode
+                })
+              );
+            }
+            fallbackDomainResult = { ip: resolvedIp, geo };
+          }
+        } catch (e) {
+          console.warn(`[System API] Failed geoip lookup for domain ${candidateDomain} (${resolvedIp}):`, e);
+        }
+      }
+    }
+
+    const egress = await discoverServerEgress(cache);
+    if (egress?.geo) {
+      return jsonResponse(
+        buildGeoApiPayload(egress.ip, egress.geo, isLocalGeoReady(), {
+          source: 'egress',
+          domain: candidateDomain || null,
+          mode
+        })
+      );
+    }
+
+    if (fallbackDomainResult) {
+      return jsonResponse(
+        buildGeoApiPayload(fallbackDomainResult.ip, fallbackDomainResult.geo, isLocalGeoReady(), {
+          source: 'domain',
+          domain: candidateDomain,
+          mode
+        })
+      );
+    }
+
+    return jsonResponse({
+      success: false,
+      domain: candidateDomain || null,
+      mode
+    });
+  }
+
   if (url.pathname === '/api/geoip') {
     const rawIp = url.searchParams.get('ip');
     const connectingIp = request.headers.get("CF-Connecting-IP");
@@ -236,189 +339,368 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
     if (targetIp) {
       const isIpLiteral = isIPv4(targetIp) || isIPv6(targetIp.replace(/^\[|\]$/g, ''));
       if (targetIp.toLowerCase() === 'localhost' || (isIpLiteral && !isPublicInternetIP(targetIp))) {
-        return new Response(JSON.stringify({
+        return jsonResponse({
           success: true,
           ip: targetIp,
           city: 'Local',
           country: 'Private Network',
           flag: { emoji: '🛜' }
-        }), { headers: { 'Content-Type': 'application/json' } });
+        });
       }
       if (!isIpLiteral) {
-        return new Response(JSON.stringify({ success: false, ip: targetIp }), {
-          headers: { 'Content-Type': 'application/json' }
-        });
+        return jsonResponse({ success: false, ip: targetIp });
       }
     }
 
     try {
       let geo: GeoIP | null = null;
+      let resolvedIp = targetIp;
       if (targetIp) {
         geo = await fetchGeoIP(targetIp);
       } else {
-        // Query server's public egress IP via primary provider ip-api.com
-        const res = await fetch('http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,org,as,timezone,query', {
-          signal: AbortSignal.timeout(3500)
-        });
-        if (res.ok) {
-          const data = (await res.json()) as any;
-          if (data.status === 'success' && data.countryCode) {
-            geo = {
-              country: data.country,
-              country_code: data.countryCode,
-              region: data.regionName,
-              city: data.city,
-              isp: data.isp,
-              org: data.org,
-              as: data.as,
-              timezone: data.timezone
-            };
-          }
+        const egress = await discoverServerEgress(cache);
+        if (egress) {
+          resolvedIp = egress.ip;
+          geo = egress.geo;
         }
       }
 
       if (geo) {
-        const emoji =
-          geo.country_code && geo.country_code.length === 2
-            ? String.fromCodePoint(...geo.country_code.toUpperCase().split('').map((c) => 127397 + c.charCodeAt(0)))
-            : geo.anycast
-              ? '🌐'
-              : '';
-
-        return new Response(
-          JSON.stringify({
-            success: true,
-            ip: targetIp || (geo as any).query || 'server',
-            country: geo.country,
-            country_code: geo.country_code,
-            continent_code: geo.continent_code,
-            region: geo.region,
-            city: geo.city,
-            latitude: geo.latitude,
-            longitude: geo.longitude,
-            timezone: { id: geo.timezone },
-            connection: { org: geo.org || geo.isp, asn: geo.as, domain: geo.as_domain },
-            as_domain: geo.as_domain,
-            confidence: geo.confidence,
-            anycast: geo.anycast,
-            proxy: geo.proxy,
-            flag: { emoji },
-            // Tells the dashboard not to ask a third-party service from the browser.
-            ...(targetIp && isLocalGeoReady() ? { local: true } : {})
-          }),
-          { headers: { 'Content-Type': 'application/json' } }
+        return jsonResponse(
+          buildGeoApiPayload(resolvedIp || 'server', geo, Boolean(resolvedIp && isLocalGeoReady()))
         );
       }
 
       // The local databases have no data for this IP: that is the answer, no third-party lookup.
-      if (targetIp && isLocalGeoReady()) {
-        return new Response(JSON.stringify({ success: false, ip: targetIp, local: true }), {
-          headers: { 'Content-Type': 'application/json' }
-        });
+      if (resolvedIp && isLocalGeoReady()) {
+        return jsonResponse({ success: false, ip: resolvedIp, local: true });
       }
 
-      // Secondary fallback: query ipwho.is if ip-api is unreachable
-      const geoUrl = targetIp ? `https://ipwho.is/${encodeURIComponent(targetIp)}` : 'https://ipwho.is/';
+      // Secondary fallback only when local DB is not ready and primary lookup failed
+      const fallbackIp = resolvedIp;
+      const geoUrl = fallbackIp ? `https://ipwho.is/${encodeURIComponent(fallbackIp)}` : 'https://ipwho.is/';
       const geoRes = await fetch(geoUrl, {
         signal: AbortSignal.timeout(3500)
       });
       if (geoRes.ok) {
         const data = await geoRes.json();
-        return new Response(JSON.stringify(data), {
-          headers: { 'Content-Type': 'application/json' }
-        });
+        return jsonResponse(data);
       }
     } catch (e) {
       console.warn(`[System API] Failed resolving geoip for ${targetIp || 'server'}:`, e);
     }
-    return new Response(JSON.stringify({ success: false, ip: targetIp || 'unknown' }), {
-      headers: { 'Content-Type': 'application/json' }
-    });
+    return jsonResponse({ success: false, ip: targetIp || 'unknown' });
   }
 
   if (url.pathname === '/api/resolve') {
     const domain = url.searchParams.get('name') || url.searchParams.get('domain');
     if (!domain) {
-      return new Response(JSON.stringify({ error: "Missing domain parameter" }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return jsonResponse({ error: "Missing domain parameter" }, 400);
     }
 
     // Direct IPv4 check
     if (/^(\d{1,3}\.){3}\d{1,3}$/.test(domain)) {
-      return new Response(JSON.stringify({ ipv4: [domain], ipv6: [] }), {
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return jsonResponse({ ipv4: [domain], ipv6: [] });
     }
 
     // Direct IPv6 check
     if (/^([0-9a-fA-F]{0,4}:){1,7}[0-9a-fA-F]{0,4}$/.test(domain)) {
-      return new Response(JSON.stringify({ ipv4: [], ipv6: [domain] }), {
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return jsonResponse({ ipv4: [], ipv6: [domain] });
     }
 
-    const resolveDoH = async (type: 'A' | 'AAAA'): Promise<string[]> => {
-      const servers = ['https://cloudflare-dns.com/dns-query', 'https://1.1.1.1/dns-query'];
-      for (const s of servers) {
-        try {
-          const res = await fetch(`${s}?name=${encodeURIComponent(domain)}&type=${type}`, {
-            headers: { Accept: 'application/dns-json' },
-            signal: AbortSignal.timeout(3000)
-          });
-          if (res.ok) {
-            const data = (await res.json()) as { Answer?: Array<{ type: number; data: string }> };
-            if (Array.isArray(data?.Answer) && data.Answer.length > 0) {
-              const typeNum = type === 'A' ? 1 : 28;
-              return data.Answer
-                .filter((ans) => ans.type === typeNum && typeof ans.data === 'string')
-                .map((ans) => ans.data);
-            }
-          }
-        } catch {
-          // Continue to next server
-        }
-      }
-      return [];
-    };
-
     try {
-      let [ipv4, ipv6] = await Promise.all([
-        resolveDoH('A'),
-        resolveDoH('AAAA')
-      ]);
-
-      // In Node.js / Serverfull runtime, fallback to native DNS resolution if DoH returned empty
-      if (ipv4.length === 0 && ipv6.length === 0 && typeof process !== 'undefined' && process.versions?.node) {
-        try {
-          const dnsPromises = await import('node:dns/promises');
-          const [res4, res6] = await Promise.allSettled([
-            dnsPromises.resolve4(domain),
-            dnsPromises.resolve6(domain)
-          ]);
-          if (res4.status === 'fulfilled' && Array.isArray(res4.value)) {
-            ipv4 = res4.value;
-          }
-          if (res6.status === 'fulfilled' && Array.isArray(res6.value)) {
-            ipv6 = res6.value;
-          }
-        } catch {
-          // Ignore native DNS lookup errors
-        }
-      }
-
-      return new Response(JSON.stringify({ ipv4, ipv6 }), {
-        headers: { 'Content-Type': 'application/json' }
-      });
+      const { ipv4, ipv6 } = await resolveHostIps(domain, false);
+      return jsonResponse({ ipv4, ipv6 });
     } catch (e) {
       console.error('DNS resolve failed:', e);
-      return new Response(JSON.stringify({ ipv4: [], ipv6: [], error: 'Internal server error' }), {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return jsonResponse({ ipv4: [], ipv6: [], error: 'Internal server error' }, 500);
     }
   }
 
   return new Response("Not Found", { status: 404 });
+}
+
+const SERVER_EGRESS_CACHE_KEY = 'server:egress_info_v1';
+const SERVER_EGRESS_CACHE_TTL_SEC = 86400;
+
+let serverEgressMemCache: { ip: string; geo: GeoIP | null; expiresAt: number } | null = null;
+let inFlightServerEgress: Promise<{ ip: string; geo: GeoIP | null } | null> | null = null;
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+function isUsablePublicHost(domain?: string | null): boolean {
+  if (!domain) return false;
+  const d = domain.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!d) return false;
+  if (
+    d === 'localhost' ||
+    d === 'dns.example.com' ||
+    d === 'example.com' ||
+    d.endsWith('.example.com') ||
+    d.endsWith('.example') ||
+    d.endsWith('.example.net') ||
+    d.endsWith('.example.org') ||
+    d.endsWith('.invalid') ||
+    d.endsWith('.test') ||
+    d.endsWith('.local')
+  ) {
+    return false;
+  }
+  if (isIPv4(d) || isIPv6(d)) {
+    return isPublicInternetIP(d);
+  }
+  return d.includes('.');
+}
+
+function isAnycastOrCdnGeo(geo: GeoIP | null | undefined): boolean {
+  return Boolean(
+    geo &&
+      (geo.anycast ||
+        geo.proxy?.is_anycast ||
+        geo.proxy?.is_cdn ||
+        geo.country_code?.toUpperCase() === 'ANYCAST')
+  );
+}
+
+function buildGeoApiPayload(
+  ip: string,
+  geo: GeoIP,
+  local: boolean,
+  extra?: Record<string, unknown>
+): Record<string, unknown> {
+  const emoji =
+    geo.country_code && geo.country_code.length === 2
+      ? String.fromCodePoint(...geo.country_code.toUpperCase().split('').map((c) => 127397 + c.charCodeAt(0)))
+      : geo.anycast
+        ? '🌐'
+        : '';
+
+  return {
+    success: true,
+    ip,
+    country: geo.country,
+    country_code: geo.country_code,
+    continent_code: geo.continent_code,
+    region: geo.region,
+    city: geo.city,
+    latitude: geo.latitude,
+    longitude: geo.longitude,
+    timezone: { id: geo.timezone },
+    isp: geo.isp,
+    connection: { org: geo.org || geo.isp, asn: geo.as, domain: geo.as_domain },
+    as_domain: geo.as_domain,
+    confidence: geo.confidence,
+    anycast: geo.anycast,
+    proxy: geo.proxy,
+    flag: { emoji },
+    ...(local ? { local: true } : {}),
+    ...extra
+  };
+}
+
+async function resolveNodeDnsIps(domain: string): Promise<{ ipv4: string[]; ipv6: string[] }> {
+  if (typeof process === 'undefined' || !process.versions?.node) {
+    return { ipv4: [], ipv6: [] };
+  }
+  try {
+    const dnsPromises = await import('node:dns/promises');
+    const [res4, res6] = await Promise.allSettled([
+      dnsPromises.resolve4(domain),
+      dnsPromises.resolve6(domain)
+    ]);
+    return {
+      ipv4: res4.status === 'fulfilled' && Array.isArray(res4.value) ? res4.value : [],
+      ipv6: res6.status === 'fulfilled' && Array.isArray(res6.value) ? res6.value : []
+    };
+  } catch {
+    return { ipv4: [], ipv6: [] };
+  }
+}
+
+async function resolveDoHIps(domain: string): Promise<{ ipv4: string[]; ipv6: string[] }> {
+  const queryType = async (type: 'A' | 'AAAA'): Promise<string[]> => {
+    const servers = ['https://cloudflare-dns.com/dns-query', 'https://1.1.1.1/dns-query'];
+    for (const s of servers) {
+      try {
+        const res = await fetch(`${s}?name=${encodeURIComponent(domain)}&type=${type}`, {
+          headers: { Accept: 'application/dns-json' },
+          signal: AbortSignal.timeout(3000)
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { Answer?: Array<{ type: number; data: string }> };
+          if (Array.isArray(data?.Answer) && data.Answer.length > 0) {
+            const typeNum = type === 'A' ? 1 : 28;
+            return data.Answer
+              .filter((ans) => ans.type === typeNum && typeof ans.data === 'string')
+              .map((ans) => ans.data);
+          }
+        }
+      } catch {
+        // Continue to next resolver
+      }
+    }
+    return [];
+  };
+
+  const [ipv4, ipv6] = await Promise.all([queryType('A'), queryType('AAAA')]);
+  return { ipv4, ipv6 };
+}
+
+async function resolveHostIps(domain: string, preferNativeDns: boolean): Promise<{ ipv4: string[]; ipv6: string[] }> {
+  if (preferNativeDns) {
+    const native = await resolveNodeDnsIps(domain);
+    if (native.ipv4.length > 0 || native.ipv6.length > 0) return native;
+    return resolveDoHIps(domain);
+  }
+  const doh = await resolveDoHIps(domain);
+  if (doh.ipv4.length > 0 || doh.ipv6.length > 0) return doh;
+  return resolveNodeDnsIps(domain);
+}
+
+async function probePublicEgressIpOnly(): Promise<string | null> {
+  // 1. Lightweight JSON IP endpoint
+  try {
+    const res = await fetch('https://api.ipify.org?format=json', {
+      signal: AbortSignal.timeout(2500)
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { ip?: string };
+      if (data?.ip && isPublicInternetIP(data.ip)) return data.ip.trim();
+    }
+  } catch {
+    // Try next source
+  }
+
+  // 2. Cloudflare trace IP extraction
+  try {
+    const res = await fetch('https://1.1.1.1/cdn-cgi/trace', {
+      signal: AbortSignal.timeout(2500)
+    });
+    if (res.ok) {
+      const text = await res.text();
+      const match = text.match(/^ip=(.+)$/m);
+      const ip = match?.[1]?.trim();
+      if (ip && isPublicInternetIP(ip)) return ip;
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+async function probeEgressViaIpApi(): Promise<{ ip: string; geo: GeoIP } | null> {
+  try {
+    const res = await fetch(
+      'http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,org,as,timezone,query',
+      { signal: AbortSignal.timeout(3000) }
+    );
+    if (res.ok) {
+      const data = (await res.json()) as any;
+      if (data?.status === 'success' && data.query && isPublicInternetIP(data.query)) {
+        return {
+          ip: String(data.query).trim(),
+          geo: {
+            country: data.country,
+            country_code: data.countryCode,
+            region: data.regionName,
+            city: data.city,
+            isp: data.isp,
+            org: data.org,
+            as: data.as,
+            timezone: data.timezone
+          }
+        };
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+/**
+ * Discovers the server's public egress IP once and caches it for 24 hours.
+ * When local MMDB is ready, resolves geo directly from local DB instead of calling external geo APIs.
+ */
+async function discoverServerEgress(cache: Cache | null): Promise<{ ip: string; geo: GeoIP | null } | null> {
+  const now = Date.now();
+  if (serverEgressMemCache && serverEgressMemCache.expiresAt > now) {
+    const geo = isLocalGeoReady()
+      ? (await fetchGeoIP(serverEgressMemCache.ip)) ?? serverEgressMemCache.geo
+      : serverEgressMemCache.geo;
+    return { ip: serverEgressMemCache.ip, geo };
+  }
+
+  if (cache) {
+    const cached = await cacheUtils.get<{ ip: string; geo: GeoIP | null }>(cache, SERVER_EGRESS_CACHE_KEY);
+    if (cached?.ip) {
+      const geo = isLocalGeoReady()
+        ? (await fetchGeoIP(cached.ip)) ?? cached.geo
+        : cached.geo;
+      serverEgressMemCache = {
+        ip: cached.ip,
+        geo,
+        expiresAt: now + SERVER_EGRESS_CACHE_TTL_SEC * 1000
+      };
+      return { ip: cached.ip, geo };
+    }
+  }
+
+  if (inFlightServerEgress) {
+    return inFlightServerEgress;
+  }
+
+  inFlightServerEgress = (async () => {
+    try {
+      let egressIp: string | null = null;
+      let resolvedGeo: GeoIP | null = null;
+
+      if (isLocalGeoReady()) {
+        egressIp = await probePublicEgressIpOnly();
+        if (egressIp) {
+          resolvedGeo = await fetchGeoIP(egressIp);
+        } else {
+          const fallback = await probeEgressViaIpApi();
+          if (fallback) {
+            egressIp = fallback.ip;
+            resolvedGeo = (await fetchGeoIP(fallback.ip)) ?? fallback.geo;
+          }
+        }
+      } else {
+        const ipApi = await probeEgressViaIpApi();
+        if (ipApi) {
+          egressIp = ipApi.ip;
+          resolvedGeo = ipApi.geo;
+        } else {
+          egressIp = await probePublicEgressIpOnly();
+          if (egressIp) {
+            resolvedGeo = await fetchGeoIP(egressIp);
+          }
+        }
+      }
+
+      if (!egressIp || !isPublicInternetIP(egressIp)) {
+        return null;
+      }
+
+      const result = { ip: egressIp, geo: resolvedGeo };
+      serverEgressMemCache = {
+        ...result,
+        expiresAt: Date.now() + SERVER_EGRESS_CACHE_TTL_SEC * 1000
+      };
+      if (cache) {
+        await cacheUtils.set(cache, SERVER_EGRESS_CACHE_KEY, result, SERVER_EGRESS_CACHE_TTL_SEC);
+      }
+      return result;
+    } finally {
+      inFlightServerEgress = null;
+    }
+  })();
+
+  return inFlightServerEgress;
 }

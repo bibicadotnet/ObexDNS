@@ -9,7 +9,6 @@ import {
 } from "../../../utils/auth";
 import { setAccessToken } from "../../../utils/token";
 import { login, ApiError, migratePassword } from "../../../services";
-import { e2ee } from "../../../services/e2ee";
 
 export interface LoginCredentials {
   useEnteredPassword?: boolean;
@@ -40,7 +39,7 @@ export interface UseLoginAuthReturn {
 
 /**
  * Hook to execute authentication API requests and handle password challenges,
- * credential migration, and E2EE recovery key rotation.
+ * credential migration, and emergency recovery key rotation.
  */
 export function useLoginAuth({
   username,
@@ -100,13 +99,6 @@ export function useLoginAuth({
         await migratePassword(clientHash, password);
       }
       if (data.rotatedRecoveryKey && credentials.recoveryKey) {
-        // Recovery key was used to login and automatically rotated
-        try {
-          await e2ee.unlockWithRecoveryKey(credentials.recoveryKey);
-          await e2ee.wrapCurrentKeyForRecovery(data.rotatedRecoveryKey);
-        } catch (e) {
-          console.warn("[Login] Could not auto re-wrap E2EE key with rotated recovery key:", e);
-        }
         setRotatedRecoveryKey(data.rotatedRecoveryKey);
         return;
       }

@@ -15,7 +15,6 @@ import { PageHeader } from "../../components/PageHeader";
 
 import { processTrendData } from "./utils";
 import { RankTable } from "./components/RankTable";
-import { useIsMobile } from "../../hooks/useIsMobile";
 import { useRefreshCooldown } from "../../hooks/useRefreshCooldown";
 import { useAnalyticsData } from "./hooks/useAnalyticsData";
 import { validateCustomRange } from "../../utils/customRange";
@@ -23,10 +22,6 @@ import { AnalyticsRangeSelector } from "./components/AnalyticsRangeSelector";
 import { AnalyticsMetricCards } from "./components/AnalyticsMetricCards";
 import { AnalyticsWindowNotice } from "./components/AnalyticsWindowNotice";
 import { ClientActivitySection } from "./components/ClientActivitySection";
-import { E2eeUnlockBanner } from "../LogsView/components/E2eeUnlockBanner";
-import { UnlockWithRecoveryDialog } from "../LogsView/components/UnlockWithRecoveryDialog";
-import { RotatedKeyNotificationDialog } from "../LogsView/components/RotatedKeyNotificationDialog";
-import { useLogsE2ee } from "../LogsView/hooks/useLogsE2ee";
 
 // Lazy-load chart components so that recharts and react19-simple-maps
 // are only fetched when the Analytics page is actually rendered.
@@ -49,9 +44,8 @@ export interface AnalyticsViewProps {
   toasterRef?: React.RefObject<OverlayToaster | null>;
 }
 
-export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ profileId, toasterRef }) => {
+export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ profileId }) => {
   const { t } = useTranslation();
-  const isMobile = useIsMobile();
 
   const {
     data,
@@ -65,41 +59,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ profileId, toaster
     accessPoints,
     logRetentionDays,
     fetchData
-  } = useAnalyticsData(profileId, toasterRef);
+  } = useAnalyticsData(profileId);
   // Refresh re-reads the aggregation past every cache: one use per pause (REFRESH_COOLDOWN_SEC).
   const refreshCooldown = useRefreshCooldown(`analytics:${profileId}`);
-
-  const {
-    isE2eeEnabled,
-    isE2eeUnlocked,
-    unlocking,
-    recoveryDialogOpen,
-    setRecoveryDialogOpen,
-    recoveryKeyInput,
-    setRecoveryKeyInput,
-    recoveryError,
-    setRecoveryError,
-    rotatedKey,
-    setRotatedKey,
-    copiedKey,
-    handleCopyRotatedKey,
-    handleUnlockPasskey,
-    handleUnlockRecoveryKey
-  } = useLogsE2ee({
-    profileId,
-    range,
-    onUnlocked: () => {
-      fetchData(range, customRange.start, customRange.end, accessPointIdFilter);
-    },
-    toasterRef
-  });
-
-  const hasEncryptedData = Boolean(
-    data &&
-      (data.top_allowed?.some((d) => d.domain === "[Encrypted]") ||
-        data.top_blocked?.some((d) => d.domain === "[Encrypted]") ||
-        data.clients?.some((c) => c.client_ip === "[Encrypted]"))
-  );
 
   // Re-bucketing the trend is only needed when the dataset or the range changes, not on every render.
   const chartData = useMemo(
@@ -152,20 +114,6 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ profileId, toaster
       {/* The window the numbers really cover, when it differs from the requested one */}
       <AnalyticsWindowNotice data={data} />
 
-      {/* E2EE Unlock Banner when records are encrypted and locked */}
-      {(isE2eeEnabled || hasEncryptedData) && !isE2eeUnlocked && (
-        <E2eeUnlockBanner
-          isMobile={isMobile}
-          unlocking={unlocking}
-          onUnlockPasskey={handleUnlockPasskey}
-          onOpenRecoveryDialog={() => {
-            setRecoveryError("");
-            setRecoveryKeyInput("");
-            setRecoveryDialogOpen(true);
-          }}
-        />
-      )}
-
       {/* Metrics */}
       <AnalyticsMetricCards data={data} />
 
@@ -216,25 +164,6 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ profileId, toaster
         {/* Client Activity */}
         <ClientActivitySection clients={data?.clients} />
       </div>
-
-      {/* Recovery Key Dialog */}
-      <UnlockWithRecoveryDialog
-        isOpen={recoveryDialogOpen}
-        onClose={() => setRecoveryDialogOpen(false)}
-        recoveryKeyInput={recoveryKeyInput}
-        setRecoveryKeyInput={setRecoveryKeyInput}
-        recoveryError={recoveryError}
-        unlocking={unlocking}
-        onSubmit={handleUnlockRecoveryKey}
-      />
-
-      {/* Rotated Key Notification Modal */}
-      <RotatedKeyNotificationDialog
-        rotatedKey={rotatedKey}
-        onClose={() => setRotatedKey(null)}
-        copiedKey={copiedKey}
-        onCopyKey={handleCopyRotatedKey}
-      />
     </div>
   );
 };

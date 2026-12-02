@@ -41,6 +41,8 @@ export interface LocalGeoProvider {
   isReady(): boolean;
   /** Synchronous, never throws; null when the databases have nothing for this IP. */
   lookup(ip: string): GeoIP | null;
+  /** Lightweight synchronous country-only lookup (skips ASN/city/coords). */
+  lookupCountry?(ip: string): string | null;
 }
 
 let localProvider: LocalGeoProvider | null = null;
@@ -263,6 +265,14 @@ export async function resolveClientGeoCountry(
 
   if (!isPublicInternetIP(clientIp)) {
     return "LAN";
+  }
+
+  if (localProvider?.isReady()) {
+    const ip = normalizeIp(clientIp);
+    const code = localProvider.lookupCountry
+      ? localProvider.lookupCountry(ip)
+      : localProvider.lookup(ip)?.country_code;
+    return code ? code.toUpperCase() : "UNKNOWN";
   }
 
   try {

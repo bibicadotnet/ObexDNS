@@ -167,7 +167,8 @@ export default {
           '/api/verify-probe',
           '/api/substitute',
           '/api/resolve',
-          '/api/geoip'
+          '/api/geoip',
+          '/api/server-info'
         ].includes(url.pathname) || 
         url.pathname.startsWith('/api/icon/') || 
         url.pathname.startsWith('/api/presets/') ||
@@ -207,6 +208,7 @@ export default {
           url.pathname === '/api/substitute' ||
           url.pathname === '/api/resolve' ||
           url.pathname === '/api/geoip' ||
+          url.pathname === '/api/server-info' ||
           url.pathname.startsWith('/api/presets/') ||
           url.pathname.startsWith('/api/icon/')
         ) {

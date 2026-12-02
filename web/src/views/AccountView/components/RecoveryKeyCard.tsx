@@ -19,7 +19,6 @@ import {
   rotateRecoveryKey,
   type VerifyIdentityPayload
 } from "../../../services/account";
-import { e2ee } from "../../../services/e2ee";
 
 export interface RecoveryKeyCardProps {
   user: UserInfo;
@@ -54,50 +53,6 @@ export const RecoveryKeyCard: React.FC<RecoveryKeyCardProps> = ({ user, onRefres
     const res = await rotateRecoveryKey(payload);
     setNewKey(res.recovery_key);
     setIsMasked(false);
-
-    let rewrapSuccess = false;
-    // Re-wrap SK_user with newly rotated recovery key to maintain decryptability
-    if (e2ee.isUnlocked()) {
-      try {
-        await e2ee.wrapCurrentKeyForRecovery(res.recovery_key);
-        rewrapSuccess = true;
-      } catch (wrapErr) {
-        console.warn("[RecoveryKey] Failed to wrap E2EE key with new recovery key:", wrapErr);
-      }
-    } else {
-      if (payload.recoveryKey) {
-        try {
-          await e2ee.unlockWithRecoveryKey(payload.recoveryKey);
-          await e2ee.wrapCurrentKeyForRecovery(res.recovery_key);
-          rewrapSuccess = true;
-        } catch (err) {
-          console.warn("[RecoveryKey] Failed to unlock and re-wrap with new recovery key:", err);
-        }
-      } else if (payload.passkeyAssertion) {
-        try {
-          await e2ee.unlockUser();
-          await e2ee.wrapCurrentKeyForRecovery(res.recovery_key);
-          rewrapSuccess = true;
-        } catch (err) {
-          console.warn("[RecoveryKey] Failed to unlock via Passkey and re-wrap:", err);
-        }
-      }
-    }
-
-    try {
-      const e2eeStatus = await e2ee.getUserStatus();
-      if (e2eeStatus.hasKeys && !rewrapSuccess) {
-        setCardMessage({
-          text: t("account.recoveryKey.rotateSuccessE2eeWarning", "Recovery Key successfully rotated! Note: Because E2EE was previously locked and could not be decrypted, old E2EE data still requires the previous recovery key to unlock, or you can click \"Reset Keypair\" below."
-          ),
-          intent: Intent.WARNING
-        });
-        onRefresh();
-        return;
-      }
-    } catch {
-      // ignore
-    }
 
     setCardMessage({
       text: t("account.recoveryKey.rotateSuccess", "Recovery key rotated successfully! Please store your new key in a safe place immediately."
@@ -154,7 +109,7 @@ export const RecoveryKeyCard: React.FC<RecoveryKeyCardProps> = ({ user, onRefres
       </div>
 
       <p className="text-sm text-gray-600">
-        {t("account.recoveryKey.descOneWay", "Emergency Recovery Key is the sole credential to regain account access and decrypt E2EE data if all Passkeys or authenticators are lost. To maintain zero-knowledge security, it is stored as a one-way irreversible hash, cannot be viewed in plaintext on the web, and can only be rotated using the current Recovery Key or existing Passkey. The key rotates automatically upon use."
+        {t("account.recoveryKey.descOneWayNoE2ee", "Emergency Recovery Key is the sole credential to regain account access if all Passkeys or authenticators are lost. To maintain zero-knowledge security, it is stored as a one-way irreversible hash, cannot be viewed in plaintext on the web, and can only be rotated using the current Recovery Key or existing Passkey. The key rotates automatically upon use."
         )}
       </p>
 

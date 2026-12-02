@@ -164,29 +164,130 @@ export class LogDestinationAnalytics {
     accessPointId?: string,
     limit = 250
   ): Promise<ISPCountResult[]> {
-    let queryStr = `
-      SELECT 
-        ${destIspExpr()} as name, 
-        COUNT(*) as count 
-      FROM logs 
-      WHERE profile_id = ? 
-        AND timestamp >= ? 
-        AND timestamp <= ? 
-        AND ${hasDestIspExpr()}
-    `;
-    const params: (string | number)[] = [profileId, since, until];
-    if (countryCode) {
-      queryStr += ` AND ${destCountryCodeExpr()} = ?`;
-      params.push(countryCode.toUpperCase());
+    const normalizedCc = countryCode ? countryCode.trim().toUpperCase() : undefined;
+
+    const rawParts = (from: number, to: number) => {
+      let where = `profile_id = ? AND timestamp >= ? AND timestamp <= ?
+          AND ${hasDestIspExpr()}`;
+      const params: (string | number)[] = [profileId, from, to];
+      if (normalizedCc) {
+        where += ` AND ${destCountryCodeExpr()} = ?`;
+        params.push(normalizedCc);
+      }
+      if (accessPointId) {
+        where += " AND access_point_id = ?";
+        params.push(accessPointId);
+      }
+      const select = `SELECT ${destIspExpr()} as name, COUNT(*) as count FROM logs WHERE ${where} GROUP BY name`;
+      return { select, params };
+    };
+
+    const hitParts = (from: number, to: number) => {
+      let where =
+        "profile_id = ? AND metric_type = 'hit_isp' AND hour_timestamp >= ? AND hour_timestamp <= ?";
+      const params: (string | number)[] = [profileId, from, to];
+      if (normalizedCc) {
+        where += " AND sub_key = ?";
+        params.push(normalizedCc);
+      }
+      if (accessPointId) {
+        where += " AND access_point_id = ?";
+        params.push(accessPointId);
+      }
+      return {
+        select: `SELECT key as name, SUM(count) as count FROM hourly_rollups WHERE ${where} GROUP BY key`,
+        params
+      };
+    };
+
+    const plan = this.aggregation
+      ? planRollupQuery(since, until, await this.aggregation.getLatestIspRollupHour(profileId))
+      : null;
+
+    if (!plan) {
+      const raw = rawParts(since, until);
+      const hits = this.aggregation ? planHitRange(since, until) : null;
+      if (hits) {
+        const hitSub = hitParts(hits.from, hits.to);
+        const { results } = await this.db
+          .prepare(
+            `SELECT name, SUM(count) as count FROM (
+              ${raw.select}
+              UNION ALL
+              ${hitSub.select}
+            ) WHERE name IS NOT NULL AND name != '' GROUP BY name ORDER BY count DESC LIMIT ${limit}`
+          )
+          .bind(...raw.params, ...hitSub.params)
+          .all<{ name: string | null; count: number }>();
+        return results.map((r) => ({ name: r.name || "Unknown", count: r.count }));
+      }
+
+      const { results } = await this.db
+        .prepare(`${raw.select} ORDER BY count DESC LIMIT ${limit}`)
+        .bind(...raw.params)
+        .all<{ name: string | null; count: number }>();
+      return results.map((r) => ({ name: r.name || "Unknown", count: r.count }));
+    }
+
+    if (plan.rollupFrom >= plan.rollupTo && !plan.head && !plan.tail && !plan.raw) {
+      return [];
+    }
+
+    let rollupWhere =
+      "profile_id = ? AND metric_type = 'isp' AND hour_timestamp >= ? AND hour_timestamp < ?";
+    const rollupParams: (string | number)[] = [profileId, plan.rollupFrom, plan.rollupTo];
+    if (normalizedCc) {
+      rollupWhere += " AND sub_key = ?";
+      rollupParams.push(normalizedCc);
     }
     if (accessPointId) {
-      queryStr += " AND access_point_id = ?";
-      params.push(accessPointId);
+      rollupWhere += " AND access_point_id = ?";
+      rollupParams.push(accessPointId);
     }
-    queryStr += ` GROUP BY name ORDER BY count DESC LIMIT ${limit}`;
+
+    const subqueries: string[] = [];
+    const allParams: (string | number)[] = [];
+
+    if (plan.rollupTo > plan.rollupFrom) {
+      subqueries.push(`SELECT key as name, count FROM hourly_rollups WHERE ${rollupWhere}`);
+      allParams.push(...rollupParams);
+    }
+
+    for (const seg of [plan.head, plan.tail]) {
+      if (!seg) continue;
+      const rawHead = rawParts(seg.from, seg.to);
+      const hitHead = hitParts(Math.ceil(seg.from / 60) * 60, seg.to);
+      subqueries.push(rawHead.select, hitHead.select);
+      allParams.push(...rawHead.params, ...hitHead.params);
+    }
+
+    if (plan.raw) {
+      const rawTail = rawParts(plan.raw.from, plan.raw.to);
+      subqueries.push(rawTail.select);
+      allParams.push(...rawTail.params);
+    }
+
+    if (subqueries.length === 0) return [];
+
+    if (subqueries.length === 1 && plan.rollupTo > plan.rollupFrom) {
+      const { results } = await this.db
+        .prepare(
+          `SELECT key as name, SUM(count) as count
+           FROM hourly_rollups WHERE ${rollupWhere}
+           GROUP BY key ORDER BY count DESC LIMIT ${limit}`
+        )
+        .bind(...rollupParams)
+        .all<{ name: string | null; count: number }>();
+      return results.map((r) => ({ name: r.name || "Unknown", count: r.count }));
+    }
+
     const { results } = await this.db
-      .prepare(queryStr)
-      .bind(...params)
+      .prepare(
+        `SELECT name, SUM(count) as count FROM (
+          ${subqueries.join(" UNION ALL ")}
+        ) WHERE name IS NOT NULL AND name != '' GROUP BY name ORDER BY count DESC LIMIT ${limit}`
+      )
+      .bind(...allParams)
       .all<{ name: string | null; count: number }>();
 
     return results.map((r) => ({

@@ -1,4 +1,13 @@
 import type { ClientInfo } from "./types";
+import type { ApiGeoIpResponse } from "../utils/geoFlags";
+
+export interface ServerInfo extends ApiGeoIpResponse {
+  source?: "location" | "domain" | "egress";
+  serverLocation?: string;
+  domain?: string | null;
+  mode?: "serverfull" | "cloudflare";
+  flag?: { emoji: string };
+}
 
 export interface SubstituteInfo {
   ip: string | null;
@@ -84,11 +93,18 @@ export async function getTraceInfo(): Promise<TraceInfo | null> {
         data[key] = val;
       }
     }
-    return { colo: data["colo"] || "UNKNOWN", raw: text };
+    if (!data["colo"]) return null;
+    return { colo: data["colo"], raw: text };
   } catch (e) {
     console.warn("Failed to fetch /cdn-cgi/trace:", e);
     return null;
   }
+}
+
+export async function getServerInfo(): Promise<ServerInfo> {
+  const res = await fetch("/api/server-info");
+  if (!res.ok) throw new Error("Failed to fetch server info");
+  return res.json();
 }
 
 export async function getMapTopology(): Promise<any> {
@@ -217,121 +233,6 @@ export function isDummyOrPlaceholderDomain(domain?: string | null): boolean {
     d.endsWith(".invalid") ||
     d.endsWith(".test")
   );
-}
-
-/**
- * Fetches geographic location for a domain or IP from the frontend.
- * Queries https://ipwho.is/ directly with fallback to backend /api/geoip.
- */
-export async function getDomainGeoLocation(domain: string): Promise<string> {
-  const cleanDomain = domain.trim().toLowerCase();
-
-  // Handle dummy or unconfigured placeholder domains
-  if (isDummyOrPlaceholderDomain(cleanDomain)) {
-    try {
-      const res = await fetch("/api/geoip");
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && data.country && data.country !== "Private Network") {
-          const parts: string[] = [];
-          if (data.city && data.city !== "Local") parts.push(data.city);
-          if (data.region && data.region !== data.city) parts.push(data.region);
-          if (data.country) parts.push(data.country);
-          const flag = data.flag?.emoji ? ` ${data.flag.emoji}` : "";
-          const loc = parts.join(", ");
-          if (loc) return `${loc}${flag}`;
-        }
-      }
-    } catch {}
-    return "";
-  }
-
-  if (!cleanDomain || cleanDomain === "localhost" || cleanDomain === "127.0.0.1" || cleanDomain === "::1") {
-    return "Localhost / 127.0.0.1 🛜";
-  }
-
-  if (
-    cleanDomain.startsWith("192.168.") ||
-    cleanDomain.startsWith("10.") ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(cleanDomain)
-  ) {
-    return "Private Network (LAN) 🛜";
-  }
-
-  // If it's a domain name, resolve an IP first
-  let targetIp = cleanDomain;
-  const isIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(cleanDomain) || /^([0-9a-fA-F]{0,4}:){1,7}[0-9a-fA-F]{0,4}$/.test(cleanDomain);
-  if (!isIp) {
-    const resolved = await resolveDomainDnsIps(cleanDomain);
-    if (resolved.ipv4.length > 0) {
-      targetIp = resolved.ipv4[0];
-    } else if (resolved.ipv6.length > 0) {
-      targetIp = resolved.ipv6[0];
-    } else {
-      // Resolution failed - fallback to server-side geoip detection
-      try {
-        const res = await fetch("/api/geoip");
-        if (res.ok) {
-          const data = await res.json();
-          if (data.success && data.country && data.country !== "Private Network") {
-            const parts: string[] = [];
-            if (data.city && data.city !== "Local") parts.push(data.city);
-            if (data.region && data.region !== data.city) parts.push(data.region);
-            if (data.country) parts.push(data.country);
-            const flag = data.flag?.emoji ? ` ${data.flag.emoji}` : "";
-            const loc = parts.join(", ");
-            if (loc) return `${loc}${flag}`;
-          }
-        }
-      } catch {}
-      return "";
-    }
-  }
-
-  // 1. Try backend /api/geoip first (supports in-memory caching and ip-api.com fallback if ipwho.is is DNS-blocked)
-  try {
-    const res = await fetch(`/api/geoip?ip=${encodeURIComponent(targetIp)}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && data.country && data.country !== "Private Network") {
-        const parts: string[] = [];
-        if (data.city && data.city !== "Local") parts.push(data.city);
-        if (data.region && data.region !== data.city) parts.push(data.region);
-        if (data.country) parts.push(data.country);
-        const flag = data.flag?.emoji ? ` ${data.flag.emoji}` : "";
-        const loc = parts.join(", ");
-        if (loc) return `${loc}${flag}`;
-      }
-      if (data.success && data.anycast) {
-        return "Anycast 🌐";
-      }
-      // The server answers from its local GeoIP databases: do not ask a third party from the browser.
-      if (data.local) return "";
-    }
-  } catch {
-    // Fallback to frontend direct query
-  }
-
-  // 2. Direct frontend query to ipwho.is
-  try {
-    const res = await fetch(`https://ipwho.is/${encodeURIComponent(targetIp)}`, {
-      signal: AbortSignal.timeout(3500),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success) {
-        const parts: string[] = [];
-        if (data.city && data.city !== "Local") parts.push(data.city);
-        if (data.region && data.region !== data.city) parts.push(data.region);
-        if (data.country) parts.push(data.country);
-        const flag = data.flag?.emoji ? ` ${data.flag.emoji}` : "";
-        const loc = parts.join(", ");
-        if (loc) return `${loc}${flag}`;
-      }
-    }
-  } catch {}
-
-  return "";
 }
 
 

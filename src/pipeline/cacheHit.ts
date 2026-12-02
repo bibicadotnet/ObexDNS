@@ -10,7 +10,7 @@ export function countCacheHit(
   request: Request,
   query: DNSQuery,
   context: Context,
-  cached: { action: string; destCountryCode?: string | null; destCountry?: string | null }
+  cached: { action: string; destCountryCode?: string | null; destCountry?: string | null; destIsp?: string | null }
 ): void {
   const timestamp = Math.floor(Date.now() / 1000);
   const clientIp = request.headers.get("CF-Connecting-IP") || "127.0.0.1";
@@ -25,7 +25,8 @@ export function countCacheHit(
         clientIp,
         geoCountry,
         destCountryCode: cached.destCountryCode,
-        destCountry: cached.destCountry
+        destCountry: cached.destCountry,
+        destIsp: cached.destIsp
       },
       context.env,
       context.ctx

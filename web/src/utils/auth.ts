@@ -386,23 +386,6 @@ export function formatApiErrorMessage(err: any, t: (key: string, options?: any) 
     return t("account.mfa.notEnabled", "MFA is not enabled.");
   }
 
-  // E2EE specific errors
-  if (lowerBody.includes("no passkeys have been enrolled in e2ee")) {
-    return t("account.e2ee.noPasskeysEnrolled", "No passkeys have been enrolled in E2EE yet. Please unlock with Recovery Key or reset the keypair.");
-  }
-
-  if (lowerBody.includes("invalid recovery key or corrupted data")) {
-    return t("account.e2ee.recoveryUnlockFailed", "Invalid Recovery Key or decryption failed.");
-  }
-
-  if (lowerBody.includes("failed to decrypt private key with this passkey")) {
-    return t("account.e2ee.passkeyDecryptFailed", "Failed to decrypt private key with this Passkey. Please unlock using your Recovery Key.");
-  }
-
-  if (lowerBody.includes("wrapped key not found")) {
-    return t("account.e2ee.keyNotFound", "Wrapped key not found for this passkey.");
-  }
-
   // User & Password credentials
   if (lowerBody.includes("invalid password")) {
     if (remaining !== undefined) {

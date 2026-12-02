@@ -129,8 +129,6 @@ export interface Env {
   LOG_QUEUE_MAX_ROWS?: string | number;
   LOG_CLEANUP_BATCH_LIMIT?: string | number;
   LOG_CLEANUP_DAILY_BUDGET?: string | number;
-  LOG_ORPHAN_KEY_MIN_AGE_SEC?: string | number;
-  LOG_ORPHAN_KEY_BATCH_LIMIT?: string | number;
   DOMAIN_ROLLUP_MIN_COUNT?: string | number;
   REFRESH_COOLDOWN_SEC?: string | number;
   SERVERFULL_DOT_DOMAIN?: string;
@@ -308,18 +306,6 @@ export interface ResolutionLog {
   latency?: number;
   ecs?: string;
   upstream?: string;
-  encrypt_version?: number; // 0: unencrypted, 1: pure P-256 legacy, 2: P256-MLKEM768 hourly KEM
-  kem_key_id?: string | null;
-  kem_ct?: string | null;
-  encrypted_payload?: string | null;
-}
-
-export interface KemKeyRecord {
-  id: string;
-  profile_id: string;
-  kem_ct: string;
-  created_at: number;
-  expires_at: number;
 }
 
 export interface HourlyRollup {

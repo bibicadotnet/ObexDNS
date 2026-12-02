@@ -34,6 +34,7 @@ async function runTests() {
       dest_geoip TEXT,
       dest_country_code TEXT,
       dest_country TEXT,
+      dest_isp TEXT,
       ecs TEXT,
       upstream TEXT,
       latency INTEGER,
@@ -61,6 +62,7 @@ async function runTests() {
       geo_country: "CN",
       dest_country_code: "US",
       dest_country: "United States",
+      dest_isp: "GitHub ISP",
       record_type: "A"
     },
     {
@@ -72,6 +74,7 @@ async function runTests() {
       geo_country: "CN",
       dest_country_code: "US",
       dest_country: "United States",
+      dest_isp: "GitHub ISP",
       record_type: "A"
     },
     {
@@ -83,6 +86,7 @@ async function runTests() {
       geo_country: "CN",
       dest_country_code: "SG",
       dest_country: "Singapore",
+      dest_isp: "Cloudflare SG",
       record_type: "A"
     }
   ];
@@ -142,6 +146,13 @@ async function runTests() {
   assert.ok(destinations.some(d => d.country_code === "SG" && d.count >= 1), "getDestinations must return SG");
   console.log("  PASS: logModel.getDestinations reads cleanly from hourly_rollups");
 
+  const usIsps = await logModel.getISPByCountry("test_prof", "US", since, until);
+  assert.ok(usIsps.some(i => i.name === "GitHub ISP" && i.count === 2), "getISPByCountry(US) must read from hourly_rollups");
+  const allIsps = await logModel.getISPByCountry("test_prof", undefined, since, until);
+  assert.ok(allIsps.some(i => i.name === "GitHub ISP" && i.count === 2), "getISPByCountry(all) must read GitHub ISP from rollups");
+  assert.ok(allIsps.some(i => i.name === "Cloudflare SG" && i.count === 1), "getISPByCountry(all) must read Cloudflare SG from rollups");
+  console.log("  PASS: logModel.getISPByCountry reads cleanly from hourly_rollups");
+
   // 7. Test atomic cleanup / retention
   await rawDb.exec("DELETE FROM hourly_rollups WHERE profile_id = 'test_prof'");
   const remaining = rawDb.prepare("SELECT count(*) as count FROM hourly_rollups WHERE profile_id = 'test_prof'").get() as { count: number };
@@ -161,13 +172,15 @@ async function runTests() {
       settings TEXT
     );
     INSERT OR REPLACE INTO profiles (id, name, settings) VALUES ('test_prof', 'Test', '{}');
-    INSERT INTO logs (profile_id, timestamp, id, domain, record_type, action, client_ip, geo_country, dest_country_code, dest_country)
-    VALUES ('test_prof', ${hourTs - 1800}, 10, 'cloudflare.com', 'A', 'PASS', '10.0.0.1', 'US', 'US', 'United States');
+    INSERT INTO logs (profile_id, timestamp, id, domain, record_type, action, client_ip, geo_country, dest_country_code, dest_country, dest_isp)
+    VALUES ('test_prof', ${hourTs - 1800}, 10, 'cloudflare.com', 'A', 'PASS', '10.0.0.1', 'US', 'US', 'United States', 'Cloudflare');
   `);
   const aggregatedCount = await logModel.aggregateHourlyRollups(hourTs - 3600, hourTs, 1);
   assert.ok(aggregatedCount > 0, "aggregateHourlyRollups must aggregate rows for profile");
   const actionCheck = rawDb.prepare("SELECT key, count FROM hourly_rollups WHERE profile_id = 'test_prof' AND metric_type = 'action'").all() as { key: string; count: number }[];
   assert.ok(actionCheck.some(r => r.key === "PASS" && r.count >= 1), "Aggregated PASS action must exist in hourly_rollups");
+  const ispCheck = rawDb.prepare("SELECT key, sub_key, count FROM hourly_rollups WHERE profile_id = 'test_prof' AND metric_type = 'isp'").all() as { key: string; sub_key: string; count: number }[];
+  assert.ok(ispCheck.some(r => r.key === "Cloudflare" && r.sub_key === "US" && r.count >= 1), "Aggregated ISP must exist in hourly_rollups");
   console.log("  PASS: profile-bounded aggregateHourlyRollups executed safely with index range seek");
 
   console.log("\n======================================================");

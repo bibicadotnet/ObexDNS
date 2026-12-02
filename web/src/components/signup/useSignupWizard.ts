@@ -15,8 +15,7 @@ import {
   confirmTotp,
   getPasskeyRegistrationOptions,
   verifyPasskeyRegistration,
-  ApiError,
-  e2ee
+  ApiError
 } from "../../services";
 import { setAccessToken } from "../../utils/token";
 import { updateLocale } from "../../utils/locale";
@@ -167,15 +166,6 @@ export const useSignupWizard = ({
       const options = await getPasskeyRegistrationOptions();
       const credential = await startPasskeyRegistration(options);
       const res = await verifyPasskeyRegistration({ name: "primary_passkey", credential });
-
-      const passkeyId = (res as any)?.passkey?.id || (res as any)?.id;
-      if (passkeyId && e2ee.isUnlocked()) {
-        try {
-          await e2ee.wrapCurrentKeyForPasskey(passkeyId);
-        } catch (wrapErr) {
-          console.warn("Failed to wrap key for new passkey:", wrapErr);
-        }
-      }
 
       if (res.recovery_keys && res.recovery_keys.length > 0) {
         setTotpRecoveryKeys(res.recovery_keys);

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { OverlayToaster } from "@blueprintjs/core";
 import { getAccessToken, setAccessToken } from "../utils/token";
 import { setSystemTimeZone, setSystemLocale } from "../utils/date";
-import { refresh, getMe, updateMe, logout, ApiError, e2ee, prefetchProfiles } from "../services";
+import { refresh, getMe, updateMe, logout, ApiError, prefetchProfiles } from "../services";
 import type { UserInfo } from "../services";
 
 /**
@@ -171,7 +171,6 @@ export function useAuth(toasterRef: React.RefObject<OverlayToaster | null>) {
   // Listen for unauthorized events from the API client / interceptor
   useEffect(() => {
     const handleUnauthorized = (e: Event) => {
-      e2ee.clearStorage();
       clearCsrfToken();
       setIsLoggedIn(false);
 
@@ -211,12 +210,10 @@ export function useAuth(toasterRef: React.RefObject<OverlayToaster | null>) {
 
   const handleLogout = async () => {
     try {
-      e2ee.clearStorage();
       await logout();
     } catch (e) {
       console.error("Logout failed", e);
     } finally {
-      e2ee.clearStorage();
       if (typeof window !== "undefined" && "caches" in window) {
         try {
           await caches.delete("dns-worker-logs-v1");

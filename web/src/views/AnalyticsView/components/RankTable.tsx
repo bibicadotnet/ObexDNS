@@ -1,6 +1,5 @@
 import React from "react";
 import { Card, Elevation, H5, HTMLTable, Tag, Intent } from "@blueprintjs/core";
-import { Lock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DomainIcon } from "../../LogsView/components/DomainIcon";
 
@@ -28,30 +27,12 @@ const RankTableImpl: React.FC<RankTableProps> = ({ title, data, intent }) => {
     {
       key: "domain",
       cellClassName: "font-medium text-sm max-w-50",
-      render: (d: { domain: string; count: number }): React.ReactNode => {
-        if (d.domain === "[Encrypted]") {
-          return (
-            <span className="inline-flex items-center gap-1.5 text-gray-400 italic font-normal">
-              <Lock size={14} className="text-amber-500 shrink-0" />
-              <span>{t("logs.encryptedRecord", "[Encrypted Record]")}</span>
-            </span>
-          );
-        }
-        if (d.domain === "[Decryption Failed]") {
-          return (
-            <span className="inline-flex items-center gap-1.5 text-red-400 italic font-normal">
-              <Lock size={14} className="text-red-500 shrink-0" />
-              <span>{t("logs.decryptionFailed", "[Decryption Failed]")}</span>
-            </span>
-          );
-        }
-        return (
-          <span className="flex items-center gap-2 min-w-0" title={d.domain}>
-            <DomainIcon domain={d.domain} />
-            <span className="truncate">{d.domain}</span>
-          </span>
-        );
-      },
+      render: (d: { domain: string; count: number }): React.ReactNode => (
+        <span className="flex items-center gap-2 min-w-0" title={d.domain}>
+          <DomainIcon domain={d.domain} />
+          <span className="truncate">{d.domain}</span>
+        </span>
+      ),
     },
     {
       key: "count",

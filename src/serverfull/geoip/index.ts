@@ -15,6 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Env } from '../../types';
+import { SizeCappedMap } from '../../pipeline/cache';
 import {
   setLocalGeoProvider,
   type GeoIP,
@@ -24,6 +25,9 @@ import {
 import { readGeoIpConfig, type GeoIpConfig, type GeoIpDbSource } from './config';
 import { downloadFile, extractArchive, fetchChecksum, findMmdb } from './download';
 import { BlockPool, MmdbReader } from './mmdb';
+
+const LOOKUP_CACHE_MAX = 4096;
+const NULL_GEO = Symbol('null_geo');
 
 /** MaxMind's licence requires replacing GeoLite2 data within 30 days of a newer release. */
 const STALE_AFTER_DAYS = 30;
@@ -55,6 +59,7 @@ export interface GeoIpService {
   /** True when the database(s) are loaded and answer the lookups. */
   isReady(): boolean;
   lookup(ip: string): GeoIP | null;
+  lookupCountry(ip: string): string | null;
   /** Runs one update pass now (joins the running one). False when a database could not be checked or updated. */
   update(): Promise<boolean>;
   /** Cancels the timer and a running download. The loaded databases stay usable. */
@@ -253,6 +258,25 @@ function lookupUnified(reader: MmdbReader, ip: string): GeoIP | null {
   return geo.country_code || geo.anycast || geo.org || geo.as ? geo : null;
 }
 
+function lookupUnifiedCountry(reader: MmdbReader, ip: string): string | null {
+  const at = reader.find(ip);
+  if (at === null) return null;
+  if (reader.get(at, ['proxy', 'is_anycast']) === true) return null;
+
+  const resolvedRaw = reader.get(at, ['resolved']);
+  if (resolvedRaw && typeof resolvedRaw === 'object' && !Array.isArray(resolvedRaw)) {
+    const resolved = resolvedRaw as Record<string, unknown>;
+    if (resolved.anycast === true) return null;
+    const resolvedCode = nonEmptyStr(resolved.country_code)?.toUpperCase();
+    return resolvedCode || null;
+  }
+
+  const code =
+    nonEmptyStr(reader.get(at, ['country', 'iso_code'])) ??
+    nonEmptyStr(reader.get(at, ['registered_country', 'iso_code']));
+  return code ? code.toUpperCase() : null;
+}
+
 /**
  * Loads the databases found on disk and starts the background updates. Synchronous and cheap (metadata only).
  *
@@ -276,6 +300,13 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
   let running: Promise<boolean> | null = null;
   let retryCount = 0;
   let lastLookupWarning = 0;
+  const lookupCache = new SizeCappedMap<string, GeoIP | typeof NULL_GEO>(LOOKUP_CACHE_MAX);
+  const countryCache = new SizeCappedMap<string, string>(LOOKUP_CACHE_MAX);
+
+  const clearCaches = (): void => {
+    lookupCache.clear();
+    countryCache.clear();
+  };
 
   const open = (db: Database): MmdbReader => {
     const reader = MmdbReader.open(db.file, pool);
@@ -292,31 +323,78 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
     merged ? merged.reader !== null : Boolean(city?.reader && asn?.reader);
 
   const lookup = (ip: string): GeoIP | null => {
+    const cached = lookupCache.get(ip);
+    if (cached !== undefined) {
+      return cached === NULL_GEO ? null : cached;
+    }
+
     try {
+      let result: GeoIP | null = null;
       if (merged) {
-        return merged.reader ? lookupUnified(merged.reader, ip) : null;
+        if (!merged.reader) return null;
+        result = lookupUnified(merged.reader, ip);
+      } else {
+        const cityDb = city?.reader;
+        const asnDb = asn?.reader;
+        if (!cityDb || !asnDb) return null;
+
+        const geo: GeoIP = { country: '', country_code: '' };
+        const c = cityDb.find(ip);
+        if (c !== null) {
+          applyLegacyCountry(cityDb, c, geo);
+        }
+
+        const a = asnDb.find(ip);
+        if (a !== null) {
+          applyAsnDetails(asnDb, a, geo, false);
+        }
+
+        result = geo.country_code || geo.org || geo.as ? geo : null;
       }
 
-      const cityDb = city?.reader;
-      const asnDb = asn?.reader;
-      if (!cityDb || !asnDb) return null;
-
-      const geo: GeoIP = { country: '', country_code: '' };
-      const c = cityDb.find(ip);
-      if (c !== null) {
-        applyLegacyCountry(cityDb, c, geo);
-      }
-
-      const a = asnDb.find(ip);
-      if (a !== null) {
-        applyAsnDetails(asnDb, a, geo, false);
-      }
-
-      return geo.country_code || geo.org || geo.as ? geo : null;
+      lookupCache.set(ip, result ?? NULL_GEO);
+      return result;
     } catch (err) {
       if (Date.now() - lastLookupWarning >= LOOKUP_WARN_INTERVAL_MS) {
         lastLookupWarning = Date.now();
         console.warn(`[GeoIP] Lookup failed: ${errorText(err)}`);
+      }
+      return null;
+    }
+  };
+
+  const lookupCountry = (ip: string): string | null => {
+    const cachedFull = lookupCache.peek(ip);
+    if (cachedFull !== undefined) {
+      return cachedFull === NULL_GEO ? null : (cachedFull.country_code || null);
+    }
+    const cachedCountry = countryCache.get(ip);
+    if (cachedCountry !== undefined) {
+      return cachedCountry || null;
+    }
+
+    try {
+      let code: string | null = null;
+      if (merged) {
+        if (!merged.reader) return null;
+        code = lookupUnifiedCountry(merged.reader, ip);
+      } else {
+        const cityDb = city?.reader;
+        if (!cityDb || !asn?.reader) return null;
+        const at = cityDb.find(ip);
+        if (at !== null) {
+          const rawCode =
+            nonEmptyStr(cityDb.get(at, ['country', 'iso_code'])) ??
+            nonEmptyStr(cityDb.get(at, ['registered_country', 'iso_code']));
+          code = rawCode ? rawCode.toUpperCase() : null;
+        }
+      }
+      countryCache.set(ip, code || '');
+      return code;
+    } catch (err) {
+      if (Date.now() - lastLookupWarning >= LOOKUP_WARN_INTERVAL_MS) {
+        lastLookupWarning = Date.now();
+        console.warn(`[GeoIP] Country lookup failed: ${errorText(err)}`);
       }
       return null;
     }
@@ -344,11 +422,13 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
         fs.renameSync(newFile, db.file);
       } finally {
         db.reader = open(db); // the new file, or the old one when the rename failed again
+        clearCaches();
       }
       return;
     }
     // Synchronous: opening reads only the metadata, then the old reader hands its memory blocks over.
     db.reader = open(db);
+    clearCaches();
     old?.close(true); // frees the replaced file in the background
   };
 
@@ -471,6 +551,7 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
     config,
     isReady,
     lookup,
+    lookupCountry,
     update,
     stop,
     async dispose() {
@@ -480,6 +561,7 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
         db.reader?.close();
         db.reader = null;
       }
+      clearCaches();
       setLocalGeoProvider(null);
     }
   };
@@ -504,7 +586,7 @@ export function initGeoIp(env: Env, dbPath: string, overrides: Partial<GeoIpConf
       console.warn(`[GeoIP] Ignoring ${db.file}: ${errorText(err)}`);
     }
   }
-  setLocalGeoProvider({ isReady, lookup });
+  setLocalGeoProvider({ isReady, lookup, lookupCountry });
 
   if (updatable.length === 0) {
     if (isReady()) console.log('[GeoIP] Using the local database(s). Auto-update is disabled.');

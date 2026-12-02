@@ -29,7 +29,7 @@ export interface GeoFlagTagProps {
   compact?: boolean;
 }
 
-export const GeoFlagTag: React.FC<GeoFlagTagProps> = ({ flag, compact = false }) => {
+export const GeoFlagTag: React.FC<GeoFlagTagProps> = React.memo(({ flag, compact = false }) => {
   const { t } = useTranslation();
   return (
     <Tag
@@ -42,4 +42,4 @@ export const GeoFlagTag: React.FC<GeoFlagTagProps> = ({ flag, compact = false })
       {t(flag.labelKey, flag.defaultLabel)}
     </Tag>
   );
-};
+});

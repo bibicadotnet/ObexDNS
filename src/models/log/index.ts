@@ -7,7 +7,6 @@ import {
 } from "./core";
 import { LogAggregationModel } from "./aggregation";
 import { LogRetentionModel, CleanupResult } from "./retention";
-import { KemKeyModel } from "../kemKey";
 import {
   LogAnalyticsModel,
   ActionCountResult,
@@ -24,25 +23,22 @@ export * from "./core";
 export * from "./aggregation";
 export * from "./retention";
 export * from "./analytics";
-export * from "../kemKey";
 
 /**
  * Unified LogModel Facade providing backward-compatible access to
- * all log-related subsystems (core CRUD, aggregation, retention, analytics, kemKeys).
+ * all log-related subsystems (core CRUD, aggregation, retention, analytics).
  */
 export class LogModel {
   public readonly core: LogCoreModel;
   public readonly aggregation: LogAggregationModel;
   public readonly retention: LogRetentionModel;
   public readonly analytics: LogAnalyticsModel;
-  public readonly kemKeys: KemKeyModel;
 
   constructor(private readonly db: D1Database, env?: Env) {
     this.core = new LogCoreModel(db, env);
     this.aggregation = new LogAggregationModel(db);
     this.retention = new LogRetentionModel(db, undefined, env);
     this.analytics = new LogAnalyticsModel(db, this.aggregation);
-    this.kemKeys = new KemKeyModel(db);
   }
 
   createInsertStatement(log: ResolutionLog): D1PreparedStatement {
@@ -86,11 +82,10 @@ export class LogModel {
     maxRetentionDays = 30,
     batchLimit = 1000,
     dailyBudget = 20000,
-    orphanKeyOptions: { safetyWindowSec?: number; batchLimit?: number } = {},
     capOptions: { maxLogsPerProfile?: number; chunkSize?: number; yieldSleepMs?: number } = {},
     roleOptions: { normalUserMaxDays?: number; adminMaxDays?: number } = {}
   ): Promise<CleanupResult> {
-    const result = await this.retention.cleanupGlobal(maxRetentionDays, batchLimit, dailyBudget, orphanKeyOptions, capOptions, roleOptions);
+    const result = await this.retention.cleanupGlobal(maxRetentionDays, batchLimit, dailyBudget, capOptions, roleOptions);
     // A block mark is dropped only when the row it stands for is gone: marks logged before the
     // deletion cutoff of that profile. Newer marks still have their row, so they must not be re-logged.
     for (const [profileId, before] of Object.entries(result.clearBefore)) clearBlockLogMarksFor([profileId], before);

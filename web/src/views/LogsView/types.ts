@@ -21,10 +21,6 @@ export interface LogEntry {
   dest_country_code?: string | null;
   dest_country?: string | null;
   dest_isp?: string | null;
-  encrypt_version?: number;
-  kem_key_id?: string | null;
-  kem_ct?: string | null;
-  encrypted_payload?: string | null;
 }
 
 export interface LogsViewProps {

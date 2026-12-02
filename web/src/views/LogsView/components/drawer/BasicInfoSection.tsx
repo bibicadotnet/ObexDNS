@@ -1,7 +1,6 @@
 import React from "react";
 import { Section, SectionCard, Tag, Intent, Spinner } from "@blueprintjs/core";
-import { Activity, Lock } from "lucide-react";
-import { clsx } from "clsx";
+import { Activity } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../../../utils/date";
 import type { LogEntry } from "../../types";
@@ -20,17 +19,6 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
   loading,
 }) => {
   const { t } = useTranslation();
-  const effectiveEncryptVersion =
-    detailedLog?.encrypt_version ??
-    selectedLog.encrypt_version ??
-    (detailedLog?.kem_key_id || selectedLog.kem_key_id ? 2 : 0);
-  const isEncrypted =
-    effectiveEncryptVersion > 0 ||
-    Boolean(selectedLog.kem_key_id || selectedLog.encrypted_payload || detailedLog?.kem_key_id || detailedLog?.encrypted_payload);
-  const isPqc =
-    effectiveEncryptVersion === 2 ||
-    Boolean(selectedLog.kem_key_id || detailedLog?.kem_key_id);
-  const isEncryptedLocked = isEncrypted && (!selectedLog.domain || selectedLog.domain === "[Encrypted]");
 
   return (
     <Section title={t("logs.basicInfo")} icon={<Activity size={16} />} className="shadow-none! rounded-lg!">
@@ -40,14 +28,8 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
             label={t("logs.detailDomain")}
             value={
               <div className="flex items-center gap-2 justify-end font-bold">
-                {isEncryptedLocked ? (
-                  <Lock size={14} className="text-amber-500" />
-                ) : (
-                  <DomainIcon domain={selectedLog.domain} />
-                )}
-                <span className={clsx({ "italic text-gray-400": isEncryptedLocked })}>
-                  {isEncryptedLocked ? t("logs.encryptedRecord", "[Encrypted Record]") : selectedLog.domain}
-                </span>
+                <DomainIcon domain={selectedLog.domain} />
+                <span>{selectedLog.domain}</span>
               </div>
             }
             bold
@@ -125,31 +107,6 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
             label={t("logs.detailECS")}
             value={detailedLog?.ecs || selectedLog.ecs || (loading ? <Spinner size={12} /> : "-")}
             italic
-          />
-          <DetailItem
-            label={t("logs.detailIsClientEncrypted", "Client-Side Encrypted")}
-            value={
-              isEncrypted ? (
-                <div className="flex items-center gap-1.5 justify-end">
-                  <Lock size={13} className={isEncryptedLocked ? "text-amber-500" : "text-emerald-500"} />
-                  <span
-                    className={clsx(
-                      "text-xs font-medium",
-                      isEncryptedLocked ? "text-amber-600" : "text-emerald-600"
-                    )}
-                  >
-                    {isEncryptedLocked
-                      ? t("logs.encryptedLocked", "Yes (Locked)")
-                      : t("logs.encryptedYes", "Yes")}
-                    {isPqc ? " (PQC)" : ""}
-                  </span>
-                </div>
-              ) : (
-                <span className="text-xs text-gray-400">
-                  {t("logs.notEncrypted", "No")}
-                </span>
-              )
-            }
           />
         </div>
       </SectionCard>

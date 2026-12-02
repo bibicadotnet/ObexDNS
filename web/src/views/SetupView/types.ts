@@ -15,7 +15,10 @@ export interface ClientInfo {
   region?: string;
   city: string;
   timezone?: string;
+  latitude?: number;
+  longitude?: number;
   asn: number;
+  isp?: string;
   asOrganization: string;
   asDomain?: string;
   confidence?: "high" | "medium" | "low" | "none";

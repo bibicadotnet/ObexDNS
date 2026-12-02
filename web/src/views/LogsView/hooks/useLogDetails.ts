@@ -1,7 +1,6 @@
 import { useState, useEffect } from "react";
 import type { LogEntry } from "../types";
 import { getProfileLogDetails } from "../../../services";
-import { e2ee } from "../../../services/e2ee";
 
 /**
  * Hook to fetch and manage detailed metadata for a selected log entry.
@@ -27,19 +26,9 @@ export function useLogDetails(
 
       const controller = new AbortController();
       getProfileLogDetails(profileId, selectedLog.id, selectedLog.timestamp, { signal: controller.signal })
-        .then(async (data: any) => {
+        .then((data: LogEntry) => {
           if (controller.signal.aborted) return;
-          try {
-            const rawEncryptVersion = data?.encrypt_version ?? selectedLog.encrypt_version;
-            const decrypted = await e2ee.decryptLogEntry(profileId, data);
-            setDetailedLog((prev) => ({
-              ...(prev || selectedLog),
-              ...decrypted,
-              encrypt_version: rawEncryptVersion ?? decrypted.encrypt_version,
-            }));
-          } catch {
-            setDetailedLog((prev) => ({ ...(prev || selectedLog), ...data }));
-          }
+          setDetailedLog((prev) => ({ ...(prev || selectedLog), ...data }));
         })
         .catch((err: any) => {
           if (err.name !== "AbortError") {

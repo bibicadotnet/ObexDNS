@@ -40,7 +40,6 @@ export interface LogsHeaderProps {
   onExport: () => void;
   exporting: boolean;
   loading?: boolean;
-  syncing?: boolean;
   toasterRef?: React.RefObject<OverlayToaster | null>;
 }
 
@@ -71,7 +70,6 @@ export const LogsHeader: React.FC<LogsHeaderProps> = ({
   onExport,
   exporting,
   loading = false,
-  syncing = false,
   toasterRef,
 }) => {
   const { t } = useTranslation();
@@ -224,7 +222,7 @@ export const LogsHeader: React.FC<LogsHeaderProps> = ({
               <RefreshButton
                 onClick={handleRefresh}
                 remainingSec={refreshCooldown.remainingSec}
-                loading={loading || syncing}
+                loading={loading}
                 small={isMobile}
               />
             </div>
@@ -255,6 +253,10 @@ export const LogsHeader: React.FC<LogsHeaderProps> = ({
                 />
               )}
               <DestCountryFilter
+                profileId={profileId}
+                range={range}
+                customRange={customRange}
+                accessPointIdFilter={accessPointIdFilter}
                 destCountryFilter={destCountryFilter}
                 setDestCountryFilter={setDestCountryFilter}
                 isMobile={isMobile}

@@ -12,7 +12,7 @@ async function enrichClientsWithLocalGeo(rows: ClientCountResult[]): Promise<Cli
     new Set(
       rows
         .map((r) => r.client_ip)
-        .filter((ip) => ip && ip !== "[Encrypted]" && isPublicInternetIP(ip))
+        .filter((ip) => ip && isPublicInternetIP(ip))
     )
   );
 
@@ -69,7 +69,7 @@ export class LogClientAnalytics {
   ): Promise<ClientCountResult[]> {
     const rawWhere = (from: number, to: number) => {
       let where =
-        "profile_id = ? AND timestamp >= ? AND timestamp <= ? AND client_ip IS NOT NULL AND client_ip != '' AND client_ip != '[Encrypted]'";
+        "profile_id = ? AND timestamp >= ? AND timestamp <= ? AND client_ip IS NOT NULL AND client_ip != ''";
       const params: (string | number)[] = [profileId, from, to];
       if (accessPointId) {
         where += " AND access_point_id = ?";

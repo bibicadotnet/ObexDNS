@@ -2,7 +2,6 @@ import React from "react";
 import { Card, Tag, Intent } from "@blueprintjs/core";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
-import { Lock } from "lucide-react";
 import type {  LogEntry  } from "../types";
 import { DomainIcon } from "./DomainIcon";
 import { getFlagEmoji } from "../../../utils/getFlagEmoji";
@@ -33,9 +32,6 @@ export const LogsList: React.FC<LogsListProps> = ({
     <div className="space-y-3 py-4">
       {logs.map((log, idx) => {
         const isNew = realtimeRefresh && prevLatestTimestamp !== null && log.timestamp > prevLatestTimestamp;
-        const isEncrypted = (log.encrypt_version ?? 0) > 0 || Boolean(log.kem_key_id || log.encrypted_payload);
-        const isEncryptedLocked = isEncrypted && (!log.domain || log.domain === "[Encrypted]");
-        const isEncryptedUnlocked = isEncrypted && Boolean(log.domain && log.domain !== "[Encrypted]");
         const dest = parseLogDestGeo(log);
         const destLabel = dest
           ? dest.isAnycast && (!dest.countryCode || dest.countryCode === "ANYCAST")
@@ -59,17 +55,8 @@ export const LogsList: React.FC<LogsListProps> = ({
           >
           <div className="flex justify-between items-start mb-2">
             <div className="flex items-center gap-2 min-w-0">
-              {isEncryptedLocked ? (
-                <Lock size={14} className="text-amber-500 shrink-0" />
-              ) : (
-                <DomainIcon domain={log.domain} />
-              )}
-              <span className={clsx("font-bold text-sm truncate", { "italic text-gray-400": isEncryptedLocked })}>
-                {isEncryptedLocked ? t("logs.encryptedRecord", "[Encrypted Record]") : log.domain}
-              </span>
-              {isEncryptedUnlocked && (
-                <Lock size={12} className="text-emerald-500 shrink-0 opacity-80" />
-              )}
+              <DomainIcon domain={log.domain} />
+              <span className="font-bold text-sm truncate">{log.domain}</span>
             </div>
             <Tag
               minimal

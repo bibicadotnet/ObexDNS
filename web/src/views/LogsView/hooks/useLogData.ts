@@ -21,8 +21,8 @@ export interface LogDataParams {
 }
 
 /**
- * Hook to manage DNS query log state, coordinating local-first SQLite persistence,
- * server delta synchronizations, real-time WebSocket streams, and infinite scroll pagination.
+ * Hook to manage DNS query log state, server synchronization,
+ * real-time WebSocket streams, and infinite scroll pagination.
  */
 export function useLogData({
   profileId,
@@ -42,7 +42,6 @@ export function useLogData({
     setLogs,
     loading,
     loadingMore,
-    syncing,
     hasMore,
     stats,
     setStats,
@@ -117,7 +116,6 @@ export function useLogData({
     logs,
     loading,
     loadingMore,
-    syncing,
     hasMore,
     stats,
     logRetentionDays,
