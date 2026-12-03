@@ -11,6 +11,7 @@ import {
   type ApiGeoIpResponse,
 } from "../../../utils/geoFlags";
 import { GeoFlagTag } from "../../../components/GeoFlagTag";
+import { useContainerWidth } from "../../../hooks/useContainerWidth";
 import { joinLocationParts } from "../../LogsView/utils/destGeo";
 import type { AnalyticsData } from "../types";
 
@@ -20,8 +21,13 @@ export interface ClientActivitySectionProps {
 
 type ClientItem = AnalyticsData["clients"][number];
 
+// Below this container width the table switches to cards (same pattern as the other tables in the app).
+const TABLE_MIN_WIDTH = 520;
+
 const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clients }) => {
   const { t, i18n } = useTranslation();
+  const [containerRef, containerWidth] = useContainerWidth();
+  const showCards = containerWidth > 0 && containerWidth < TABLE_MIN_WIDTH;
   const [fallbackGeoMap, setFallbackGeoMap] = useState<Record<string, ApiGeoIpResponse>>({});
   const attemptedIpsRef = useRef<Set<string>>(new Set());
 
@@ -125,39 +131,54 @@ const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clien
 
   return (
     <Section title={t("analytics.clientActivity")} icon={<Globe size={16} />}>
-      <HTMLTable striped className="w-full mt-2 table-fixed">
-        {/* Fixed columns: long IPv6 / ISP text wraps inside its cell instead of stretching the table. */}
-        <colgroup>
-          <col className="w-36 sm:w-56" />
-          <col />
-          <col className="w-20 sm:w-28" />
-        </colgroup>
-        <thead>
-          <tr>
-            <th className="text-xs uppercase opacity-60">{t("analytics.ipAddress")}</th>
-            <th className="text-xs uppercase opacity-60">{t("analytics.location")}</th>
-            <th className="text-xs uppercase opacity-60 text-right">{t("analytics.queries")}</th>
-          </tr>
-        </thead>
-        <tbody>
+      <div ref={containerRef} className="w-full min-w-0">
+      {showCards ? (
+        <div className="flex flex-col gap-3 mt-2">
           {clients?.map((c, i) => (
-            <tr key={i}>
-              <td className="font-mono text-xs align-top break-all">
-                {c.client_ip || "-"}
-              </td>
-              <td className="align-top min-w-0 wrap-anywhere">{renderClientGeo(c)}</td>
-              <td className="text-right font-bold align-top">{c.count}</td>
-            </tr>
+            <div key={i} className="p-3 rounded-xl border border-gray-200 bg-white shadow-xs space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-mono text-xs break-all">{c.client_ip || "-"}</span>
+                <Tag minimal className="font-bold shrink-0">{Number(c.count).toLocaleString()}</Tag>
+              </div>
+              <div className="pt-2 border-t border-gray-100">{renderClientGeo(c)}</div>
+            </div>
           ))}
           {(!clients || clients.length === 0) && (
-            <tr>
-              <td colSpan={3} className="text-center py-8 opacity-50">
-                {t("analytics.noData")}
-              </td>
-            </tr>
+            <div className="text-center py-8 opacity-50">{t("analytics.noData")}</div>
           )}
-        </tbody>
-      </HTMLTable>
+        </div>
+      ) : (
+        <HTMLTable striped className="w-full mt-2">
+          <thead>
+            <tr>
+              <th className="text-xs uppercase opacity-60">{t("analytics.ipAddress")}</th>
+              <th className="text-xs uppercase opacity-60">{t("analytics.location")}</th>
+              <th className="text-xs uppercase opacity-60 text-right">{t("analytics.queries")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {clients?.map((c, i) => (
+              <tr key={i}>
+                <td className="font-mono text-xs align-top">
+                  {c.client_ip || "-"}
+                </td>
+                <td className="align-top">{renderClientGeo(c)}</td>
+                <td className="text-right align-top">
+                      <Tag minimal className="font-bold">{Number(c.count).toLocaleString()}</Tag>
+                    </td>
+              </tr>
+            ))}
+            {(!clients || clients.length === 0) && (
+              <tr>
+                <td colSpan={3} className="text-center py-8 opacity-50">
+                  {t("analytics.noData")}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </HTMLTable>
+      )}
+      </div>
     </Section>
   );
 };

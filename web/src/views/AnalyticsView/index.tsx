@@ -145,7 +145,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ profileId }) => {
       </div>
 
       {/* Geolocation & Destinations */}
-      <div className="grid gap-6 grid-cols-1">
+      <div className="grid gap-6 grid-cols-[minmax(0,1fr)]">
         <Section
           title={t("analytics.destinationDistribution")}
           icon={<MapPin size={16} />}

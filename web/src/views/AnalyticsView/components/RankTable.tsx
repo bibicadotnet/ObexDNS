@@ -21,12 +21,12 @@ const RankTableImpl: React.FC<RankTableProps> = ({ title, data, intent }) => {
   const columns: ColumnConfig[] = [
     {
       key: "rank",
-      cellClassName: "opacity-30 font-mono text-xs",
+      cellClassName: "w-8 opacity-30 font-mono text-xs",
       render: (_: { domain: string; count: number }, i: number): React.ReactNode => i + 1,
     },
     {
       key: "domain",
-      cellClassName: "font-medium text-sm",
+      cellClassName: "font-medium text-sm max-w-50",
       render: (d: { domain: string; count: number }): React.ReactNode => (
         <span className="flex items-center gap-2 min-w-0" title={d.domain}>
           <DomainIcon domain={d.domain} />
@@ -39,7 +39,7 @@ const RankTableImpl: React.FC<RankTableProps> = ({ title, data, intent }) => {
       cellClassName: "text-right",
       render: (d: { domain: string; count: number }): React.ReactNode => (
         <Tag minimal intent={intent} className="font-bold">
-          {d.count}
+          {Number(d.count).toLocaleString()}
         </Tag>
       ),
     },
@@ -48,13 +48,7 @@ const RankTableImpl: React.FC<RankTableProps> = ({ title, data, intent }) => {
   return (
     <Card elevation={Elevation.ZERO} className="border border-gray-100 shadow-sm">
       <H5 className="section-title mb-4!">{title}</H5>
-      <HTMLTable striped className="w-full table-fixed">
-        {/* Fixed columns: ranks, domains and counts line up across rows and never push the card wider. */}
-        <colgroup>
-          <col className="w-10" />
-          <col />
-          <col className="w-24" />
-        </colgroup>
+      <HTMLTable striped className="w-full">
         <tbody>
           {data.map((d, i) => (
             <tr key={i}>

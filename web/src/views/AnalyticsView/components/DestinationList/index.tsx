@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useCallback, useEffect } from "react";
-import { HTMLTable, Tag } from "@blueprintjs/core";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { Button, HTMLTable, Tag } from "@blueprintjs/core";
+import { ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { useContainerWidth } from "../../../../hooks/useContainerWidth";
 import { fetchDestinationIsps, type IspStat } from "./utils/fetchIsps";
 import { formatCountryName } from "../../../../utils/formatCountryName";
 import { getFlagEmoji } from "../../../../utils/getFlagEmoji";
@@ -30,6 +31,8 @@ interface RankedItem {
 
 const ANYCAST = "ANYCAST";
 // Short lists are shown whole; only long ones collapse to the top rows.
+// Below this container width the table switches to cards (same pattern as the other tables in the app).
+const TABLE_MIN_WIDTH = 520;
 const COLLAPSE_ABOVE = 10;
 const COLLAPSED_COUNT = 10;
 
@@ -42,6 +45,8 @@ export const DestinationList: React.FC<DestinationListProps> = ({
   accessPointId,
 }) => {
   const { t, i18n } = useTranslation();
+  const [containerRef, containerWidth] = useContainerWidth();
+  const showCards = containerWidth > 0 && containerWidth < TABLE_MIN_WIDTH;
   const [showAll, setShowAll] = useState(false);
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
   const [loadingCode, setLoadingCode] = useState<string | null>(null);
@@ -110,15 +115,48 @@ export const DestinationList: React.FC<DestinationListProps> = ({
   const visible = showAll || !collapsible ? items : items.slice(0, COLLAPSED_COUNT);
   const topShare = items[0]?.share || 1;
 
-  const renderRows = (item: RankedItem) => {
-    const isAnycast = item.code === ANYCAST;
-    const open = selectedCode === item.code;
-    const label = isAnycast
+  const labelOf = (item: RankedItem) =>
+    item.code === ANYCAST
       ? t("analytics.anycastGlobalEdge", "Anycast / Global Edge")
       : formatCountryName(item.code, i18n.language) || item.name || item.code;
+
+  // Bars are scaled to the largest destination so small shares stay readable.
+  const barWidth = (item: RankedItem) => Math.max(2, Math.min(100, (item.share / topShare) * 100));
+
+  const renderIsps = (item: RankedItem) => {
     const isps = ispCache[item.code] || [];
-    // Bars are scaled to the largest destination so small shares stay readable.
-    const width = Math.max(2, Math.min(100, (item.share / topShare) * 100));
+    return (
+      <>
+        <div className="text-[11px] font-semibold uppercase opacity-60 mb-1.5">{t("analytics.topIsps", "Top ISPs")}</div>
+        {loadingCode === item.code && isps.length === 0 ? (
+          <div className="text-xs text-gray-400 italic">{t("analytics.loading", "Loading...")}</div>
+        ) : isps.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
+            {isps.slice(0, 10).map((isp) => (
+              <div key={isp.name} className="flex items-center justify-between gap-2 text-xs">
+                <span className="truncate text-gray-700" title={isp.name}>{isp.name}</span>
+                <span className="font-mono text-[11px] text-gray-500 shrink-0">{isp.count.toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="text-xs text-gray-400 italic">{t("analytics.noData", "No data")}</div>
+        )}
+      </>
+    );
+  };
+
+  const keyActivate = (code: string) => (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      void toggle(code);
+    }
+  };
+
+  const renderRow = (item: RankedItem) => {
+    const isAnycast = item.code === ANYCAST;
+    const open = selectedCode === item.code;
+    const label = labelOf(item);
     return (
       <React.Fragment key={item.code}>
         <tr
@@ -126,97 +164,109 @@ export const DestinationList: React.FC<DestinationListProps> = ({
           tabIndex={0}
           aria-expanded={open}
           onClick={() => void toggle(item.code)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              void toggle(item.code);
-            }
-          }}
+          onKeyDown={keyActivate(item.code)}
           className="cursor-pointer"
         >
-          <td className="align-middle">
-            <span className="flex items-center gap-1.5 min-w-0">
-              <Tag minimal title={label} className="shrink-0">{isAnycast ? "🌐" : getFlagEmoji(item.code)}</Tag>
-              <span className="text-xs font-medium text-gray-800 truncate">{label}</span>
+          <td className="align-middle whitespace-nowrap">
+            <span className="flex items-center gap-1.5">
+              <Tag minimal>{isAnycast ? "🌐" : getFlagEmoji(item.code)}</Tag>
+              <span className="text-xs font-medium text-gray-800">{label}</span>
             </span>
           </td>
-          <td className="align-middle">
+          <td className="align-middle w-full">
             <span className="flex items-center gap-2">
-              <span className="flex-1 min-w-0 h-1.5 bg-gray-200/70 rounded-full overflow-hidden">
+              <span className="block flex-1 min-w-16 h-1.5 bg-gray-200/70 rounded-full overflow-hidden">
                 <span
                   className={`block h-full rounded-full ${isAnycast ? "bg-sky-500" : "bg-blue-500"}`}
-                  style={{ width: `${width}%` }}
+                  style={{ width: `${barWidth(item)}%` }}
                 />
               </span>
               <span className="w-11 shrink-0 text-right font-mono text-[11px] text-gray-500">{item.share.toFixed(1)}%</span>
             </span>
           </td>
-          <td className="align-middle text-right font-bold whitespace-nowrap">
-            {item.count.toLocaleString()}
-            <ChevronDown
-              size={13}
-              className={`inline-block ml-1.5 -mt-0.5 opacity-40 transition-transform ${open ? "rotate-180" : ""}`}
-            />
+          <td className="align-middle text-right whitespace-nowrap">
+            <Tag minimal className="font-bold">{item.count.toLocaleString()}</Tag>
+            <ChevronDown size={13} className={`inline-block ml-1.5 -mt-0.5 opacity-40 transition-transform ${open ? "rotate-180" : ""}`} />
           </td>
         </tr>
-
         {open && (
           <tr>
-            <td colSpan={3} className="bg-blue-50/40!">
-              <div className="text-[11px] font-semibold uppercase opacity-60 mb-1.5">{t("analytics.topIsps", "Top ISPs")}</div>
-              {loadingCode === item.code && isps.length === 0 ? (
-                <div className="text-xs text-gray-400 italic">{t("analytics.loading", "Loading...")}</div>
-              ) : isps.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
-                  {isps.slice(0, 10).map((isp) => (
-                    <div key={isp.name} className="flex items-center justify-between gap-2 text-xs">
-                      <span className="truncate text-gray-700" title={isp.name}>{isp.name}</span>
-                      <span className="font-mono text-[11px] text-gray-500 shrink-0">{isp.count.toLocaleString()}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="text-xs text-gray-400 italic">{t("analytics.noData", "No data")}</div>
-              )}
-            </td>
+            <td colSpan={3} className="bg-blue-50/40!">{renderIsps(item)}</td>
           </tr>
         )}
       </React.Fragment>
     );
   };
 
+  const renderCard = (item: RankedItem) => {
+    const isAnycast = item.code === ANYCAST;
+    const open = selectedCode === item.code;
+    const label = labelOf(item);
+    return (
+      <div key={item.code} className="rounded-xl border border-gray-200 bg-white shadow-xs overflow-hidden">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={open}
+          onClick={() => void toggle(item.code)}
+          onKeyDown={keyActivate(item.code)}
+          className="p-3 space-y-2 cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 min-w-0">
+              <Tag minimal className="shrink-0">{isAnycast ? "🌐" : getFlagEmoji(item.code)}</Tag>
+              <span className="text-xs font-medium text-gray-800 truncate" title={label}>{label}</span>
+            </span>
+            <span className="shrink-0">
+              <Tag minimal className="font-bold">{item.count.toLocaleString()}</Tag>
+              <ChevronDown size={13} className={`inline-block ml-1.5 -mt-0.5 opacity-40 transition-transform ${open ? "rotate-180" : ""}`} />
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="block flex-1 min-w-0 h-1.5 bg-gray-200/70 rounded-full overflow-hidden">
+              <span
+                className={`block h-full rounded-full ${isAnycast ? "bg-sky-500" : "bg-blue-500"}`}
+                style={{ width: `${barWidth(item)}%` }}
+              />
+            </span>
+            <span className="w-11 shrink-0 text-right font-mono text-[11px] text-gray-500">{item.share.toFixed(1)}%</span>
+          </div>
+        </div>
+        {open && <div className="px-3 py-2.5 border-t border-gray-100 bg-blue-50/40">{renderIsps(item)}</div>}
+      </div>
+    );
+  };
+
   return (
-    <div>
-      <HTMLTable striped interactive className="w-full mt-2 table-fixed">
-        {/* Fixed column widths: every row's bar starts and ends at the same x, at any screen size. */}
-        <colgroup>
-          <col className="w-36 sm:w-56" />
-          <col />
-          <col className="w-28 sm:w-32" />
-        </colgroup>
-        <thead>
-          <tr>
-            <th className="text-xs uppercase opacity-60">{t("analytics.location", "Location")}</th>
-            <th className="text-xs uppercase opacity-60">{t("analytics.share", "Share")}</th>
-            <th className="text-xs uppercase opacity-60 text-right">{t("analytics.queries", "Queries")}</th>
-          </tr>
-        </thead>
-        <tbody>{visible.map(renderRows)}</tbody>
-      </HTMLTable>
+    <div ref={containerRef} className="w-full min-w-0">
+      {showCards ? (
+        <div className="flex flex-col gap-3 mt-2">{visible.map(renderCard)}</div>
+      ) : (
+        <HTMLTable striped interactive className="w-full mt-2">
+          <thead>
+            <tr>
+              <th className="text-xs uppercase opacity-60">{t("analytics.location", "Location")}</th>
+              <th className="text-xs uppercase opacity-60">{t("analytics.share", "Share")}</th>
+              <th className="text-xs uppercase opacity-60 text-right">{t("analytics.queries", "Queries")}</th>
+            </tr>
+          </thead>
+          <tbody>{visible.map(renderRow)}</tbody>
+        </HTMLTable>
+      )}
 
       {collapsible && (
-        <div className="flex justify-center mt-3">
-          <button
-            type="button"
-            onClick={() => setShowAll((v) => !v)}
-            className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700 font-medium cursor-pointer"
-          >
-            {showAll
-              ? t("analytics.showLess", "Show less")
-              : t("analytics.showAllDestinations", "Show all ({{count}})", { count: items.length })}
-            {showAll ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-          </button>
-        </div>
+        <Button
+          minimal
+          small
+          fill
+          rightIcon={showAll ? "chevron-up" : "chevron-down"}
+          onClick={() => setShowAll((v) => !v)}
+          className="mt-2 text-xs!"
+        >
+          {showAll
+            ? t("analytics.showLess", "Show less")
+            : t("analytics.showAllDestinations", "Show all ({{count}})", { count: items.length })}
+        </Button>
       )}
     </div>
   );
