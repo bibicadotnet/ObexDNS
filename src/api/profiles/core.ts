@@ -8,7 +8,7 @@ import { buildDNSQuery, parseDNSAnswer } from "../../utils/dns";
 import { resolveClientGeoCountry } from "../../utils/geoip";
 import { pipeline } from "../../pipeline";
 import { PROFILE_NAME_REGEX } from "../../utils/validator";
-import { getDefaultUpstreamUrl, getDefaultProfileFilterUrls } from "../../constants/presets";
+import { getDefaultUpstreamUrl, getDefaultProfileFilterUrls, getPresetUpstreams } from "../../constants/presets";
 import { syncAllListsForProfile } from "../../utils/sync";
 import { validateEcsSettings } from "../../utils/ecsSubnet";
 import { probeUpstream } from "../../pipeline/resolver/probe";
@@ -390,24 +390,16 @@ export async function handleProfilesCoreRequest(
     }
 
     if (newSettings.upstream && Array.isArray(newSettings.upstream)) {
+      const previousUpstreams = Array.isArray(oldSettingsParsed.upstream) ? oldSettingsParsed.upstream : [];
+      const presetUrls = new Set(getPresetUpstreams(env).map((p) => p.url));
       for (const url of newSettings.upstream) {
-        // 允许三种格式：https://...、http://...、tcp://...、裸 IP（8.8.8.8）或 IP:port（8.8.8.8:5353）
-        // resolver.ts 中裸 IP 已被视为经典 TCP DNS，API 验证层对齐此行为。
-        const isHttps = url.startsWith('https://');
-        const isHttp  = url.startsWith('http://');
-        const isTcp   = url.startsWith('tcp://');
-        const isTls   = url.startsWith('tls://');
-        const isDot   = url.startsWith('dot://');
-        const isUdp   = url.startsWith('udp://');
-        const isSdns  = url.startsWith('sdns://');
-        // 裸 host[:port]：不含 / 且不含 scheme
-        const isBareHost = !url.includes('//') && !url.startsWith('/');
-
-        if (!isHttps && !isHttp && !isTcp && !isTls && !isDot && !isUdp && !isSdns && !isBareHost) {
-          return new Response("Invalid upstream URL format. Only HTTP(S), TCP, TLS (DoT), DNS Stamp (sdns://), or bare host[:port] are allowed.", { status: 400 });
+        // Users may only enter DoH (https://). Admin-defined PRESET_UPSTREAMS entries (any scheme)
+        // and an unchanged legacy value stay allowed so presets and unrelated settings still save.
+        if (!url.startsWith('https://') && !presetUrls.has(url) && !previousUpstreams.includes(url)) {
+          return new Response("Invalid upstream URL format. Only DoH (https://) is supported.", { status: 400 });
         }
         // 统一规范化后做安全检查（防 SSRF，包含 DNS 解析校验）
-        const normalized = isBareHost ? `tcp://${url}` : url;
+        const normalized = !url.includes('//') && !url.startsWith('/') ? `tcp://${url}` : url;
         if (!(await isSafeUrlWithDnsCheck(normalized))) {
           return new Response("Invalid upstream URL. Private networks and localhosts are not allowed.", { status: 400 });
         }
@@ -483,19 +475,10 @@ export async function handleProfilesCoreRequest(
     if (!upstream) {
       return new Response("Upstream is required.", { status: 400 });
     }
-    const isHttps = upstream.startsWith('https://');
-    const isHttp  = upstream.startsWith('http://');
-    const isTcp   = upstream.startsWith('tcp://');
-    const isTls   = upstream.startsWith('tls://');
-    const isDot   = upstream.startsWith('dot://');
-    const isUdp   = upstream.startsWith('udp://');
-    const isSdns  = upstream.startsWith('sdns://');
-    const isBareHost = !upstream.includes('//') && !upstream.startsWith('/');
-
-    if (!isHttps && !isHttp && !isTcp && !isTls && !isDot && !isUdp && !isSdns && !isBareHost) {
-      return new Response("Invalid upstream URL format. Only HTTP(S), TCP, TLS (DoT), DNS Stamp (sdns://), or bare host[:port] are allowed.", { status: 400 });
+    if (!upstream.startsWith('https://') && !getPresetUpstreams(env).some((p) => p.url === upstream)) {
+      return new Response("Invalid upstream URL format. Only DoH (https://) is supported.", { status: 400 });
     }
-    const normalized = isBareHost ? `tcp://${upstream}` : upstream;
+    const normalized = !upstream.includes('//') && !upstream.startsWith('/') ? `tcp://${upstream}` : upstream;
     if (!(await isSafeUrlWithDnsCheck(normalized))) {
       return new Response("Invalid upstream URL. Private networks and localhosts are not allowed.", { status: 400 });
     }
