@@ -95,15 +95,18 @@ export class RuleModel {
       .first<Rule | null>();
   }
 
+  // Duplicate lookups compare against the stored (normalized) form so they can seek
+  // idx_rules_profile_pattern instead of scanning every rule of the profile with LOWER(pattern).
+  // Stored patterns are normalized by addRule/addRulesBulk/updateRule (and by migration 0071 for legacy rows).
   async getRuleByPattern(profileId: string, pattern: string): Promise<Rule | null> {
-    return await this.db.prepare("SELECT * FROM rules WHERE profile_id = ? AND LOWER(pattern) = ?")
-      .bind(profileId, pattern.trim().toLowerCase())
+    return await this.db.prepare("SELECT * FROM rules WHERE profile_id = ? AND pattern = ?")
+      .bind(profileId, DNSFilter.normalizePattern(pattern))
       .first<Rule | null>();
   }
 
   async getRuleByPatternExcludeId(profileId: string, pattern: string, id: number): Promise<Rule | null> {
-    return await this.db.prepare("SELECT * FROM rules WHERE profile_id = ? AND LOWER(pattern) = ? AND id != ?")
-      .bind(profileId, pattern.trim().toLowerCase(), id)
+    return await this.db.prepare("SELECT * FROM rules WHERE profile_id = ? AND pattern = ? AND id != ?")
+      .bind(profileId, DNSFilter.normalizePattern(pattern), id)
       .first<Rule | null>();
   }
 

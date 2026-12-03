@@ -20,24 +20,29 @@ export class ProfileModel {
 
   async findByKey(profileKey: string): Promise<ProfileWithFilter & { access_point_id?: string, access_point_name?: string } | null> {
     try {
-      const match = await this.db.prepare(`
-        SELECT * FROM (
-          SELECT p.*, ap.id as access_point_id, ap.name as access_point_name, 1 as priority
-          FROM access_points ap
-          JOIN profiles p ON ap.profile_id = p.id
-          WHERE ap.token = ?
-          UNION ALL
-          SELECT p.*, NULL as access_point_id, NULL as access_point_name, 2 as priority
-          FROM profiles p
-          WHERE p.profile_key = ? OR p.id = ?
-        )
-        ORDER BY priority ASC
+      // An access point token wins over a profile key / id. Two plain lookups instead of one UNION ALL with
+      // ORDER BY priority (which needed a temp b-tree); the key / id lookup only runs when no token matches.
+      const viaToken = await this.db.prepare(`
+        SELECT p.*, ap.id as access_point_id, ap.name as access_point_name
+        FROM access_points ap
+        JOIN profiles p ON ap.profile_id = p.id
+        WHERE ap.token = ?
         LIMIT 1
       `)
-        .bind(profileKey, profileKey, profileKey)
+        .bind(profileKey)
+        .first<ProfileWithFilter & { access_point_id?: string, access_point_name?: string }>();
+      if (viaToken) return viaToken;
+
+      const viaKey = await this.db.prepare(`
+        SELECT p.*, NULL as access_point_id, NULL as access_point_name
+        FROM profiles p
+        WHERE p.profile_key = ? OR p.id = ?
+        LIMIT 1
+      `)
+        .bind(profileKey, profileKey)
         .first<ProfileWithFilter & { access_point_id?: string, access_point_name?: string }>();
 
-      return match || null;
+      return viaKey || null;
     } catch (e: any) {
       console.warn("[ProfileModel] findByKey query failed:", e.message || e);
       throw e;

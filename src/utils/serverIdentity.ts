@@ -21,6 +21,8 @@ const SERVER_EGRESS_CACHE_KEY = 'server:egress_info_v1';
 const SERVER_EGRESS_CACHE_TTL_SEC = 86400;
 const SERVER_EGRESS_NEG_TTL_MS = 60 * 1000;
 const SERVER_IDENTITY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+/** Retry delay when the identity is incomplete (resolution timed out or found no server IP at all). */
+const SERVER_IDENTITY_RETRY_TTL_MS = 5 * 60 * 1000;
 
 let regionNamesEn: Intl.DisplayNames | null | undefined;
 let serverEgressMemCache: { ip: string; geo: GeoIP | null; expiresAt: number } | null = null;
@@ -395,6 +397,7 @@ export async function resolveServerIdentity(
     const ips = new Set<string>();
     const preferNativeDns = typeof process !== 'undefined' && Boolean(process.versions?.node);
 
+    let resolutionSettled = false;
     const resolveWithTimeout = Promise.allSettled([
       discoverServerEgress(cache).then((egress) => {
         if (egress?.ip && isPublicInternetIP(egress.ip)) {
@@ -417,7 +420,10 @@ export async function resolveServerIdentity(
           ips.add(normalizeIpToken(candidate));
         }
       })
-    ]);
+    ]).then((results) => {
+      resolutionSettled = true;
+      return results;
+    });
 
     await Promise.race([
       resolveWithTimeout,
@@ -425,10 +431,14 @@ export async function resolveServerIdentity(
     ]);
 
     const identity: ServerIdentity = { location, domains, ips };
+    // Only keep the identity for the full TTL when every lookup finished inside the timeout and at least one
+    // server IP was found. Otherwise (slow/failed DNS or egress discovery) retry soon instead of masking
+    // nothing for 6 hours. Lookups still running keep adding to `ips`, so a late result is picked up too.
+    const complete = resolutionSettled && ips.size > 0;
     identityCache = {
       fingerprint,
       identity,
-      expiresAt: Date.now() + SERVER_IDENTITY_CACHE_TTL_MS
+      expiresAt: Date.now() + (complete ? SERVER_IDENTITY_CACHE_TTL_MS : SERVER_IDENTITY_RETRY_TTL_MS)
     };
     return identity;
   })();
