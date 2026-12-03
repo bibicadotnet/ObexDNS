@@ -1,4 +1,4 @@
-import { connectUniversal } from "../../utils/sockets";
+import { connectUniversal, type UniversalSocket } from "../../utils/sockets";
 import { parseDnsStamp } from "../../utils/dnsStamp";
 import { http2SessionPool, isHttp2Supported } from "../../utils/http2Client";
 import { getAppUserAgent } from "../../constants/version";

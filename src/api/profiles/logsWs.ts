@@ -6,6 +6,9 @@
 
 import { Env, Profile, User, ExecutionContext, ResolutionLog } from '../../types';
 import { maskLogEntryForServerLocation, resolveServerIdentity } from '../../utils/serverIdentity';
+import { isServerfullEnv } from '../../utils/serverfullEnv';
+import { onLogsFlushed } from '../../pipeline/logBatcher';
+import { READ_PRIORITY, withReadContext } from '../../utils/readContext';
 
 export type LogWsClientMessage =
   | {
@@ -92,6 +95,8 @@ export async function handleProfileLogsWs(
     const identity = await resolveServerIdentity(env, reqHost).catch(() => null);
     return identity ? rows.map((row) => maskLogEntryForServerLocation(row, identity)) : rows;
   };
+  // Probes and gap sync are plain reads: serverfull runs them on the read-only worker processes.
+  const readDb = env.DB_READ ?? env.DB;
   let isClosed = false;
   let lastTimestamp = 0;
   let lastId = 0;
@@ -112,13 +117,15 @@ export async function handleProfileLogsWs(
    * Probes for new logs since (lastTimestamp, lastId).
    * Runs a lightweight LIMIT 1 index probe first before running the full query.
    */
-  const checkForNewLogs = async (): Promise<void> => {
+  // The live tail is what the person is watching right now: its reads go before any report in the worker queue.
+  const checkForNewLogs = (): Promise<void> => withReadContext({ priority: READ_PRIORITY.live }, checkForNewLogsInner);
+  const checkForNewLogsInner = async (): Promise<void> => {
     if (isClosed || isChecking || lastTimestamp <= 0) return;
     isChecking = true;
 
     try {
       // Step 1: Low-overhead index probe
-      const probe = await env.DB.prepare(`
+      const probe = await readDb.prepare(`
         SELECT id, timestamp 
         FROM logs 
         WHERE profile_id = ? AND (timestamp > ? OR (timestamp = ? AND id > ?))
@@ -134,7 +141,7 @@ export async function handleProfileLogsWs(
       }
 
       // Step 2: Since new logs are confirmed, fetch details with access point name
-      const { results } = await env.DB.prepare(`
+      const { results } = await readDb.prepare(`
         SELECT l.id, l.timestamp, l.client_ip, l.domain, l.action, l.record_type, 
                l.latency, l.answer, l.geo_country, l.reason, l.access_point_id, 
                l.dest_country_code, l.dest_country, l.dest_isp, ap.name as access_point_name 
@@ -170,13 +177,29 @@ export async function handleProfileLogsWs(
     }
   };
 
-  // Start periodic 2-second background check
+  // Serverfull: the log writer lives in this process and says when rows were committed, so the database is
+  // queried only then (nothing at all while idle). A slow safety poll covers any writer that does not announce.
+  // Workers deployments cannot see each other's writes, so they keep the 2-second probe.
+  let unsubscribeFlush: (() => void) | null = null;
+  const eventDriven = isServerfullEnv(env);
+  if (eventDriven) {
+    let pending = false;
+    unsubscribeFlush = onLogsFlushed((ids) => {
+      if (isClosed || !ids.has(profileId) || pending) return;
+      pending = true; // collapse a burst of flushes into one probe
+      setTimeout(() => {
+        pending = false;
+        void checkForNewLogs();
+      }, 50);
+    });
+  }
   pollInterval = setInterval(() => {
     void checkForNewLogs();
-  }, 2000);
+  }, eventDriven ? 20000 : 2000);
 
   // Listen to client messages
-  serverWs.addEventListener('message', async (event: MessageEvent) => {
+  serverWs.addEventListener('message', (event: MessageEvent) =>
+    withReadContext({ priority: READ_PRIORITY.live }, async () => {
     try {
       const dataStr = typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data as ArrayBuffer);
       const msg = JSON.parse(dataStr) as LogWsClientMessage;
@@ -196,7 +219,7 @@ export async function handleProfileLogsWs(
         }
         case 'SYNC_GAP': {
           const limit = Math.max(1, Math.min(Number(msg.limit) || 100, 100));
-          const { results } = await env.DB.prepare(`
+          const { results } = await readDb.prepare(`
             SELECT l.id, l.timestamp, l.client_ip, l.domain, l.action, l.record_type, 
                    l.latency, l.answer, l.geo_country, l.reason, l.access_point_id, 
                    l.dest_country_code, l.dest_country, l.dest_isp, ap.name as access_point_name 
@@ -234,11 +257,16 @@ export async function handleProfileLogsWs(
     } catch (err: unknown) {
       console.error('[Logs WS] Message processing error:', err);
     }
-  });
+    })
+  );
 
   const cleanup = (): void => {
     if (isClosed) return;
     isClosed = true;
+    if (unsubscribeFlush) {
+      unsubscribeFlush();
+      unsubscribeFlush = null;
+    }
     if (pollInterval) {
       clearInterval(pollInterval);
       pollInterval = null;

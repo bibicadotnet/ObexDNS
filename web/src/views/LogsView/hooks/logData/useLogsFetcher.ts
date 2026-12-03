@@ -105,9 +105,11 @@ export function useLogsFetcher({
       try {
         const limit = realtimeRefresh ? PAGE_SIZE_IN_REALTIME : PAGE_SIZE;
         const { since, until } = calculateTimeBoundaries(currentRange, customRange);
-        const lastTimestamp = !isInitial && logsRef.current.length > 0
-          ? logsRef.current[logsRef.current.length - 1].timestamp
+        const lastRow = !isInitial && logsRef.current.length > 0
+          ? logsRef.current[logsRef.current.length - 1]
           : undefined;
+        const lastTimestamp = lastRow?.timestamp;
+        const lastId = lastRow?.id;
 
         const serverResult = await fetchServerLogs({
           profileId,
@@ -123,6 +125,7 @@ export function useLogsFetcher({
           ispFilter,
           searchQuery,
           lastTimestamp,
+          lastId,
           fresh: manualRefresh,
           signal: controller.signal
         });
@@ -138,9 +141,10 @@ export function useLogsFetcher({
           }
           setLogs(serverResult.logs);
           setHasMore(realtimeRefresh ? false : serverResult.logs.length >= limit);
-          if (serverResult.stats) {
-            setStats(serverResult.stats);
-          }
+          // The counters arrive on their own: the list is already on screen. A newer fetch aborts this one.
+          void serverResult.statsPromise.then((stats) => {
+            if (stats && !controller.signal.aborted) setStats(stats);
+          });
         } else {
           setLogs((prev) => [...prev, ...serverResult.logs]);
           setHasMore(realtimeRefresh ? false : serverResult.logs.length >= limit);

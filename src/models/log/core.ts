@@ -29,6 +29,8 @@ export interface GetLogsOptions {
   status?: string;
   search?: string;
   before?: number;
+  /** With `before`: keyset cursor (timestamp, id). Rows sharing the boundary second are neither skipped nor repeated. */
+  beforeId?: number;
   limit?: number;
   access_point_id?: string;
   dest_country?: string;
@@ -175,8 +177,13 @@ export class LogCoreModel {
       params.push(`%${options.search}%`);
     }
     if (options.before) {
-      whereClauses.push("l.timestamp < ?");
-      params.push(options.before);
+      if (options.beforeId !== undefined && Number.isFinite(options.beforeId)) {
+        whereClauses.push("(l.timestamp < ? OR (l.timestamp = ? AND l.id < ?))");
+        params.push(options.before, options.before, options.beforeId);
+      } else {
+        whereClauses.push("l.timestamp < ?");
+        params.push(options.before);
+      }
     }
 
     whereClauses.push("l.timestamp >= ?");
@@ -196,13 +203,13 @@ export class LogCoreModel {
     let queryStr = baseSelect + " WHERE " + whereClauses.join(" AND ");
 
     if (options.export) {
-      queryStr += " ORDER BY l.timestamp DESC LIMIT 5000";
+      queryStr += " ORDER BY l.timestamp DESC, l.id DESC LIMIT 5000";
     } else {
       let limit = options.limit !== undefined && !isNaN(options.limit) && options.limit > 0 ? options.limit : 50;
       if (limit > 1000) {
         limit = 1000;
       }
-      queryStr += ` ORDER BY l.timestamp DESC LIMIT ${limit}`;
+      queryStr += ` ORDER BY l.timestamp DESC, l.id DESC LIMIT ${limit}`;
     }
 
     if (failOnly) {

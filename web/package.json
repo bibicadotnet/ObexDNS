@@ -7,13 +7,11 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview",
-    "download-map": "tsx src/utils/download-map.ts"
+    "preview": "vite preview"
   },
   "dependencies": {
     "@blueprintjs/core": "^6.23.1",
     "@types/qrcode": "^1.5.6",
-    "@vnedyalk0v/react19-simple-maps": "^2.0.12",
     "clsx": "^2.1.1",
     "i18next": "^26.7.2",
     "i18next-browser-languagedetector": "^8.3.1",

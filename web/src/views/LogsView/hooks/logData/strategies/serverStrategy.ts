@@ -21,6 +21,8 @@ export interface ServerStrategyParams {
   ispFilter: string | null;
   searchQuery: string;
   lastTimestamp?: number;
+  /** id of the last row shown; with lastTimestamp it forms the (timestamp, id) keyset cursor. */
+  lastId?: number;
   /** Manual Refresh: the server applies its refresh pause to this request. */
   fresh?: boolean;
   signal: AbortSignal;
@@ -28,7 +30,11 @@ export interface ServerStrategyParams {
 
 export interface ServerStrategyResult {
   logs: LogEntry[];
-  stats: LogStats | null;
+  /**
+   * Header counters. Resolved separately: the (exact, full-range) count is the slowest query of the page, so the
+   * list is shown as soon as the rows arrive and the numbers fill in afterwards. Never rejects; null on failure.
+   */
+  statsPromise: Promise<LogStats | null>;
 }
 
 /**
@@ -49,6 +55,7 @@ export async function fetchServerLogs(params: ServerStrategyParams): Promise<Ser
     ispFilter,
     searchQuery,
     lastTimestamp,
+    lastId,
     fresh,
     signal
   } = params;
@@ -65,11 +72,12 @@ export async function fetchServerLogs(params: ServerStrategyParams): Promise<Ser
   if (searchQuery) urlParams.set("search", searchQuery);
   if (!isInitial && lastTimestamp !== undefined) {
     urlParams.set("before", String(lastTimestamp));
+    if (lastId !== undefined) urlParams.set("before_id", String(lastId));
   }
   if (fresh && isInitial) urlParams.set("fresh", "true");
 
   const fetchLogsPromise = getProfileLogs(profileId, urlParams.toString(), { signal });
-  let fetchStatsPromise: Promise<Array<{ action: string; count: number }> | null> = Promise.resolve(null);
+  let statsPromise: Promise<LogStats | null> = Promise.resolve(null);
 
   if (isInitial) {
     const statsParams = buildSummaryParams({
@@ -82,15 +90,15 @@ export async function fetchServerLogs(params: ServerStrategyParams): Promise<Ser
       destCountryFilter,
       ispFilter
     });
-    fetchStatsPromise = getProfileAnalytics(profileId, "summary", statsParams.toString(), { signal });
+    statsPromise = getProfileAnalytics(profileId, "summary", statsParams.toString(), { signal })
+      .then((rows: Array<{ action: string; count: number }> | null) => (rows ? summarizeActionCounts(rows) : null))
+      .catch(() => null);
   }
 
-  const [logsData, statsData] = await Promise.all([fetchLogsPromise, fetchStatsPromise]);
-
-  const stats = statsData ? summarizeActionCounts(statsData) : null;
+  const logsData = await fetchLogsPromise;
 
   return {
     logs: logsData || [],
-    stats
+    statsPromise
   };
 }

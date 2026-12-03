@@ -23,13 +23,13 @@ import { AnalyticsMetricCards } from "./components/AnalyticsMetricCards";
 import { AnalyticsWindowNotice } from "./components/AnalyticsWindowNotice";
 import { ClientActivitySection } from "./components/ClientActivitySection";
 
-// Lazy-load chart components so that recharts and react19-simple-maps
+// Lazy-load chart components so that recharts
 // are only fetched when the Analytics page is actually rendered.
 const TrendChart = lazy(() =>
   import("./components/TrendChart").then((m) => ({ default: m.TrendChart }))
 );
-const DestinationMap = lazy(() =>
-  import("./components/DestinationMap").then((m) => ({ default: m.DestinationMap }))
+const DestinationList = lazy(() =>
+  import("./components/DestinationList").then((m) => ({ default: m.DestinationList }))
 );
 
 /** Minimal inline spinner used as fallback while lazy chunks load. */
@@ -151,7 +151,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ profileId }) => {
           icon={<MapPin size={16} />}
         >
           <Suspense fallback={<ChartFallback />}>
-            <DestinationMap
+            <DestinationList
               destinations={data?.destinations || []}
               profileId={profileId || ""}
               range={range}

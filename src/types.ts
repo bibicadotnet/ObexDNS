@@ -2,6 +2,8 @@ import { D1Database, ExecutionContext as CFExecutionContext } from "@cloudflare/
 
 export interface Env {
   DB: D1Database;
+  /** Serverfull only: read-only facade on worker threads for Query Logs / Analytics. Absent elsewhere: use `env.DB_READ ?? env.DB`. */
+  DB_READ?: D1Database;
   ASSETS: any;
   JWT_SECRET?: string;
   MAX_ACCESS_POINTS_PER_PROFILE?: string | number;
@@ -107,6 +109,10 @@ export interface Env {
   SQLITE_WAL_SIZE_LIMIT_BYTES?: string | number;
   WAL_CHECKPOINT_WORKER?: string;
   WAL_CHECKPOINT_INTERVAL_MS?: string | number;
+  SQLITE_READ_WORKERS?: string | number;
+  SQLITE_READ_TIMEOUT_MS?: string | number;
+  SQLITE_READ_QUEUE_MAX?: string | number;
+  SQLITE_READ_CACHE_KB?: string | number;
   SQLITE_RECLAIM_CHUNK_PAGES?: string | number;
   SQLITE_RECLAIM_MIN_FREE_PAGES?: string | number;
   SQLITE_RECLAIM_STOP_BELOW_PAGES?: string | number;
@@ -296,6 +302,8 @@ export interface ResolutionLog {
   reason?: string;
   answer?: string;
   dest_geoip?: string;
+  /** Added to a single log detail response (not stored): GeoIP of the client address. */
+  client_geoip?: string;
   dest_country_code?: string | null;
   dest_country?: string | null;
   dest_isp?: string | null;

@@ -7,6 +7,8 @@ import { isServerfullEnv } from "../../utils/serverfullEnv";
 import { pipelineCache } from "../../pipeline/cache";
 import { alignRangeToMinutes, describeAnalyticsWindow } from "../../models/log/aggregation";
 import { analyticsCachePolicy } from "../../utils/analyticsCache";
+import { invalidateAnalyticsMemo, memoAnalytics } from "../../utils/analyticsMemo";
+import { READ_PRIORITY, withReadContext } from "../../utils/readContext";
 import { effectiveLogRetentionDays, resolveCustomRange, retentionThreshold, roleRetentionCap } from "../../utils/logRange";
 import { envNumber } from "../../utils/envNumber";
 import { checkRefreshCooldown, refreshCooldownResponse } from "../../utils/refreshCooldown";
@@ -56,7 +58,14 @@ export async function handleProfileLogsAndAnalyticsRequest(
   pathParts: string[],
   ctx: ExecutionContext
 ): Promise<Response> {
+  // Writes (delete) use the main connection; everything that only reads runs on the read-only worker processes
+  // in serverfull mode (env.DB_READ), so a heavy report cannot stall DNS. Elsewhere DB_READ is absent.
   const logModel = new LogModel(env.DB, env);
+  const readModel = env.DB_READ ? new LogModel(env.DB_READ, env) : logModel;
+  // Urgency and cancellation of the read-worker queue: the client closing the connection (e.g. switching the
+  // range) drops its queued queries. No effect when there is no pool.
+  const reading = <T>(priority: number, fn: () => Promise<T>, signal: AbortSignal = request.signal): Promise<T> =>
+    withReadContext({ priority, signal }, fn);
   const profileId = profile.id;
 
   // Handle Logs endpoint: /api/profiles/:id/logs
@@ -68,6 +77,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
 
     if (request.method === 'DELETE') {
       await logModel.deleteByProfile(profileId);
+      invalidateAnalyticsMemo(profileId);
       if (env.CF_ZONE_ID && env.CF_PURGE_TOKEN) {
         ctx.waitUntil(pipelineCache.purgeTags(env, [`analytics-${profileId}`]).catch(() => {}));
       }
@@ -85,6 +95,8 @@ export async function handleProfileLogsAndAnalyticsRequest(
     const urlParams = new URL(request.url).searchParams;
     const range = urlParams.get('range') || '1h';
     const before = urlParams.get('before');
+    const beforeIdParam = urlParams.get('before_id');
+    const beforeId = beforeIdParam !== null && /^\d+$/.test(beforeIdParam) ? parseInt(beforeIdParam, 10) : undefined;
     const status = urlParams.get('status');
     const search = urlParams.get('search');
     const accessPointId = urlParams.get('access_point_id');
@@ -135,7 +147,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
         : null;
 
       if (pathParts[4] === 'export') {
-        const results = await logModel.getLogs(profileId, {
+        const results = await reading(READ_PRIORITY.export, () => readModel.getLogs(profileId, {
           since,
           until,
           status: status || undefined,
@@ -148,7 +160,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
           geo_country: geoCountry,
           reason,
           export: true
-        });
+        }));
         const masked = serverIdentity
           ? results.map((row) => maskLogEntryForServerLocation(row, serverIdentity))
           : results;
@@ -163,7 +175,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
       const timestampParam = urlParams.get('timestamp');
       const timestamp = timestampParam ? parseInt(timestampParam, 10) : undefined;
 
-      const logDetail = await logModel.getLog(profileId, logId, timestamp);
+      const logDetail = await reading(READ_PRIORITY.logs, () => readModel.getLog(profileId, logId, timestamp));
       if (!logDetail) {
         return new Response("Log Not Found", { status: 404 });
       }
@@ -199,12 +211,13 @@ export async function handleProfileLogsAndAnalyticsRequest(
       limit = 1000;
     }
 
-    const results = await logModel.getLogs(profileId, {
+    const results = await reading(READ_PRIORITY.logs, () => readModel.getLogs(profileId, {
       since,
       until,
       status: status || undefined,
       search: search || undefined,
       before: before ? parseInt(before) : undefined,
+      beforeId: before ? beforeId : undefined,
       limit,
       access_point_id: accessPointId || undefined,
       dest_country: destCountry || undefined,
@@ -213,7 +226,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
       record_type: recordType,
       geo_country: geoCountry,
       reason
-    });
+    }));
     const requestCache = typeof caches !== 'undefined' ? (caches as any).default : null;
     const serverIdentity = env.SERVERFULL_LOCATION?.trim()
       ? await resolveServerIdentity(env, new URL(request.url).hostname, requestCache).catch(() => null)
@@ -295,7 +308,6 @@ export async function handleProfileLogsAndAnalyticsRequest(
         }
       }
 
-      let data: any = null;
       const summaryFiltered = Boolean(
         exact || urlParams.get('search') || urlParams.get('dest_country') || urlParams.get('isp') || urlParams.get('status')
       );
@@ -307,31 +319,40 @@ export async function handleProfileLogsAndAnalyticsRequest(
           headers: { 'Content-Type': 'application/json', 'X-Cache': 'SKIP', 'Cache-Control': 'private, no-cache' }
         });
       }
-      if (subResource === 'summary') {
-        const search = urlParams.get('search') || undefined;
-        const destCountry = urlParams.get('dest_country') || undefined;
-        const isp = urlParams.get('isp') || undefined;
-        const status = urlParams.get('status') || undefined;
-        data = await logModel.getSummary(profileId, since, until, search, accessPointId, destCountry, isp, status, exact);
-      } else if (subResource === 'trend') {
-        data = await logModel.getTrend(profileId, since, until, interval, accessPointId);
-      } else if (subResource === 'top_allowed') {
-        data = await logModel.getTopAllowed(profileId, since, until, accessPointId);
-      } else if (subResource === 'top_blocked') {
-        data = await logModel.getTopBlocked(profileId, since, until, accessPointId);
-      } else if (subResource === 'clients') {
-        data = await logModel.getClients(profileId, since, until, accessPointId);
-      } else if (subResource === 'destinations') {
-        const limitParam = urlParams.get('limit');
-        const limit = limitParam ? parseInt(limitParam, 10) : undefined;
-        data = await logModel.getDestinations(profileId, since, until, accessPointId, limit !== undefined && !isNaN(limit) ? limit : undefined);
-      } else if (subResource === 'isps') {
-        const countryCode = urlParams.get('country_code') || undefined;
-        const limitParam = urlParams.get('limit');
-        const limit = limitParam ? parseInt(limitParam, 10) : undefined;
-        data = await logModel.getISPByCountry(profileId, countryCode, since, until, accessPointId, limit !== undefined && !isNaN(limit) ? limit : undefined);
-      } else {
+      if (!['summary', 'trend', 'top_allowed', 'top_blocked', 'clients', 'destinations', 'isps'].includes(subResource)) {
         return new Response("Not Found", { status: 404 });
+      }
+      const readPriority = exact || until - since <= 2 * 3600 ? READ_PRIORITY.analyticsShort : READ_PRIORITY.analyticsLong;
+      const computeSubInner = async (): Promise<any> => {
+        if (subResource === 'summary') {
+          const search = urlParams.get('search') || undefined;
+          const destCountry = urlParams.get('dest_country') || undefined;
+          const isp = urlParams.get('isp') || undefined;
+          const status = urlParams.get('status') || undefined;
+          return readModel.getSummary(profileId, since, until, search, accessPointId, destCountry, isp, status, exact);
+        }
+        if (subResource === 'trend') return readModel.getTrend(profileId, since, until, interval, accessPointId);
+        if (subResource === 'top_allowed') return readModel.getTopAllowed(profileId, since, until, accessPointId);
+        if (subResource === 'top_blocked') return readModel.getTopBlocked(profileId, since, until, accessPointId);
+        if (subResource === 'clients') return readModel.getClients(profileId, since, until, accessPointId);
+        const limitParam = urlParams.get('limit');
+        const limit = limitParam ? parseInt(limitParam, 10) : undefined;
+        const safeLimit = limit !== undefined && !isNaN(limit) ? limit : undefined;
+        if (subResource === 'destinations') return readModel.getDestinations(profileId, since, until, accessPointId, safeLimit);
+        return readModel.getISPByCountry(profileId, urlParams.get('country_code') || undefined, since, until, accessPointId, safeLimit);
+      };
+      // `sig` fires when every client waiting on this computation has gone away.
+      const computeSub = (sig: AbortSignal): Promise<any> => reading(readPriority, computeSubInner, sig);
+
+      let data: any;
+      let memoStatus = 'MISS';
+      if (isServerfull) {
+        // `exact` counts (Query Logs header) are never kept: single-flight only. The rest lives one cache bucket.
+        const r = await memoAnalytics(subCacheKey, exact ? 0 : cachePolicy.bucketSec * 1000, computeSub, fresh, request.signal);
+        data = r.value;
+        memoStatus = r.status;
+      } else {
+        data = await computeSub(request.signal);
       }
 
       if (!exact && cache) {
@@ -340,7 +361,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
       return new Response(JSON.stringify(data), {
         headers: {
           'Content-Type': 'application/json',
-          'X-Cache': 'MISS',
+          'X-Cache': memoStatus,
           'Cache-Control': exact ? 'no-cache, no-store' : 'private, no-cache'
         }
       });
@@ -364,16 +385,29 @@ export async function handleProfileLogsAndAnalyticsRequest(
     const win = analyticsWindow;
     // Tell the client which window the numbers really cover, so a window that had to be aligned to whole
     // hours (or has no exact answer at all) is not shown as if it were the one that was asked for.
-    const result = win.tooOld
-      ? { summary: [], trend: [], top_allowed: [], top_blocked: [], clients: [], destinations: [] }
-      : await logModel.getAnalytics(profileId, since, until, interval, accessPointId);
-    const analytics = {
-      ...result,
-      aligned: win.aligned,
-      too_old: win.tooOld,
-      aligned_since: win.alignedSince,
-      aligned_until: win.alignedUntil
+    const analyticsPriority = until - since <= 2 * 3600 ? READ_PRIORITY.analyticsShort : READ_PRIORITY.analyticsLong;
+    const computeAllInner = async () => {
+      const result = win.tooOld
+        ? { summary: [], trend: [], top_allowed: [], top_blocked: [], clients: [], destinations: [] }
+        : await readModel.getAnalytics(profileId, since, until, interval, accessPointId);
+      return {
+        ...result,
+        aligned: win.aligned,
+        too_old: win.tooOld,
+        aligned_since: win.alignedSince,
+        aligned_until: win.alignedUntil
+      };
     };
+    const computeAll = (sig: AbortSignal) => reading(analyticsPriority, computeAllInner, sig);
+    let analytics: Awaited<ReturnType<typeof computeAllInner>>;
+    let unifiedStatus = 'MISS';
+    if (isServerfull) {
+      const r = await memoAnalytics(cacheKey, cachePolicy.bucketSec * 1000, computeAll, fresh, request.signal);
+      analytics = r.value;
+      unifiedStatus = r.status;
+    } else {
+      analytics = await computeAll(request.signal);
+    }
     if (cache) {
       await cacheUtils.set(cache, cacheKey, analytics, cachePolicy.bucketSec, [`analytics-${profileId}`]);
     }
@@ -381,7 +415,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
     return new Response(JSON.stringify(analytics), {
       headers: {
         'Content-Type': 'application/json',
-        'X-Cache': 'MISS',
+        'X-Cache': unifiedStatus,
         'Cache-Control': 'private, no-cache'
       }
     });

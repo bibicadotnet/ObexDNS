@@ -107,12 +107,6 @@ export async function getServerInfo(): Promise<ServerInfo> {
   return res.json();
 }
 
-export async function getMapTopology(): Promise<any> {
-  const res = await fetch("/world-110m.json");
-  if (!res.ok) throw new Error("Failed to load map topology");
-  return res.json();
-}
-
 export async function queryDnsJson(server: string, name: string, type: string): Promise<any> {
   const res = await fetch(`https://${server}/dns-query?name=${encodeURIComponent(name)}&type=${type}`, {
     headers: { Accept: "application/dns-json" },

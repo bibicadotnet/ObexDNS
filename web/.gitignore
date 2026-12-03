@@ -24,4 +24,3 @@ dist-ssr
 *.sw?
 
 # Downloaded map assets
-public/world-110m.json

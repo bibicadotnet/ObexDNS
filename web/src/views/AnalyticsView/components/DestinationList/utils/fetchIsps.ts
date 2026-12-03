@@ -31,7 +31,7 @@ export async function fetchDestinationIsps(params: {
       return serverData as IspStat[];
     }
   } catch (serverErr) {
-    console.debug("[DestinationMap] Server ISP fetch failed:", serverErr);
+    console.debug("[DestinationList] Server ISP fetch failed:", serverErr);
   }
 
   return [];

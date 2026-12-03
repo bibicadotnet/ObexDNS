@@ -8,6 +8,8 @@ import path from 'node:path';
 import { initNodeGlobals } from './cache';
 import { getPackageVersion, getServerfullConfig } from './config';
 import { initServerfullDb, type NodeD1Database } from './db';
+import { NodeD1ReadPool } from './readPool';
+import type { D1Database } from '@cloudflare/workers-types';
 import { createTursoClient, maskDatabaseUrl } from '../lib/turso';
 import { runTursoMigrations } from '../lib/turso/migrate';
 import { UdpDnsServer } from './udp';
@@ -120,6 +122,7 @@ async function bootstrap(): Promise<void> {
 
   // 4. Initialize Database adapter based on DATABASE_SERVICE (File | Turso | D1)
   let localSqliteDb: NodeD1Database | null = null;
+  let readPool: NodeD1ReadPool | null = null;
 
   if (config.databaseService === 'Turso') {
     if (!config.tursoDatabaseUrl || !config.tursoAuthToken) {
@@ -156,6 +159,14 @@ async function bootstrap(): Promise<void> {
     db.startBackgroundCheckpoint();
     localSqliteDb = db;
     env.DB = db;
+    // Query Logs / Analytics read on child processes (read-only connections): a heavy report can no longer stall DNS.
+    if (db.dbPath) {
+      const pool = new NodeD1ReadPool(db as unknown as D1Database, db.dbPath);
+      if (pool.start()) {
+        readPool = pool;
+        env.DB_READ = pool.asD1();
+      }
+    }
   }
 
   // Connection guard (country allow-list + rate limit). Must run before any server is created. No-op when both switches are off.
@@ -330,6 +341,14 @@ async function bootstrap(): Promise<void> {
       await flushAllPending(env);
     } catch {
       /* ignore */
+    }
+
+    if (readPool) {
+      try {
+        await readPool.stop();
+      } catch {
+        /* ignore */
+      }
     }
 
     if (localSqliteDb) {

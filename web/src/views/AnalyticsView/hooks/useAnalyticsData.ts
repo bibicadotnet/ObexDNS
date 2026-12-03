@@ -79,14 +79,19 @@ export function useAnalyticsData(profileId: string): UseAnalyticsDataReturn {
         apIdFilter
       );
 
+      // Stale-while-revalidate: fresh cache -> show it and do not touch the server; stale cache -> show it and
+      // refresh quietly in the background (no loading state); expired/missing -> normal load; Refresh -> bypass.
+      let servedFromCache = false;
       if (force) {
         analyticsCache.invalidateProfile(profileId);
       } else {
         const cached = analyticsCache.get(cacheKey);
-        if (cached && !signal.aborted) {
+        if (cached) {
           dataScopeRef.current = cacheKey;
           setData(cached.data);
           setLoading(false);
+          if (!cached.isStale) return;
+          servedFromCache = true;
         }
       }
 
@@ -95,7 +100,7 @@ export function useAnalyticsData(profileId: string): UseAnalyticsDataReturn {
         setData(null);
       }
 
-      setLoading(true);
+      if (!servedFromCache) setLoading(true);
 
       const interval = calculateTimeInterval(selectedRange, customStart, customEnd);
       const queryParams = buildAnalyticsQueryParams(selectedRange, interval, apIdFilter, force);

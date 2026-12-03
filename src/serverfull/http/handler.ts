@@ -182,10 +182,17 @@ export function createHttpRequestHandler(
         body = buffered;
       }
 
+      // Fires when the client goes away before the response was fully sent (tab closed, range switched, fetch
+      // aborted). Lets queued read-only reports be dropped instead of running for nobody.
+      const gone = new AbortController();
+      res.once('close', () => {
+        if (!res.writableFinished) gone.abort();
+      });
       const request = new Request(fullUrl.toString(), {
         method: req.method,
         headers,
         body,
+        signal: gone.signal,
         // @ts-ignore
         duplex: 'half'
       });

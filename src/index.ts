@@ -16,7 +16,6 @@ import { handleAccountRequest } from './api/account';
 import { handleSystemRequest } from './api/system';
 import { handleDoHRequest, resolveProfileByKey } from './api/doh';
 import { handleScheduled } from './cron';
-import { handleMapDataRequest } from './api/mapData';
 import { isUsableJwtSecret } from './lib/jwt';
 import { SystemSettingsModel } from './models/systemSettings';
 import { isTursoConfigured, getTursoDatabase, getDatabaseService, ensureTursoMigrations } from './lib/turso';
@@ -95,11 +94,6 @@ export default {
 
     const handleRequest = async (): Promise<Response> => {
       const url = new URL(request.url);
-
-      // Map Data API Proxy
-      if (url.pathname === '/world-110m.json') {
-        return handleMapDataRequest(request, env, ctx);
-      }
 
       // Business API Router
       if (url.pathname.startsWith('/api/')) {

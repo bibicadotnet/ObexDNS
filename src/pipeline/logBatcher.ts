@@ -69,6 +69,33 @@ export function droppedLogCount(): number {
  * Called before deleting profile logs or deleting a profile to prevent stale logs
  * in logBatchQueue from being written to DB.
  */
+/**
+ * Listeners told which profiles just had log rows committed. The live log stream (WebSocket) uses it to query the
+ * database only when something was written, instead of polling every couple of seconds.
+ */
+const flushListeners = new Set<(profileIds: Set<string>) => void>();
+
+export function onLogsFlushed(listener: (profileIds: Set<string>) => void): () => void {
+  flushListeners.add(listener);
+  return () => {
+    flushListeners.delete(listener);
+  };
+}
+
+function notifyLogsFlushed(logs: ResolutionLog[]): void {
+  if (flushListeners.size === 0 || logs.length === 0) return;
+  const ids = new Set<string>();
+  for (const l of logs) if (l.profile_id) ids.add(l.profile_id);
+  if (ids.size === 0) return;
+  for (const fn of flushListeners) {
+    try {
+      fn(ids);
+    } catch {
+      /* a listener must never break the flush */
+    }
+  }
+}
+
 /** In-flight batch being flushed */
 let currentInFlightLogs: ResolutionLog[] | null = null;
 
@@ -254,6 +281,7 @@ export async function flushLogBatch(env: Env, ctx?: ExecutionContext): Promise<v
       // One transaction for hit counters, log rollups and log rows
       await env.DB.batch(statements);
       batchCommitted = true;
+      notifyLogsFlushed(logsToFlush);
     } catch (err: any) {
       const errorMsg = String(err?.message || err);
 
