@@ -167,11 +167,11 @@ export const DestinationList: React.FC<DestinationListProps> = ({
   };
 
   return (
-    <div className="space-y-3">
-      <ul className="bg-white rounded-xl border border-gray-100 p-1.5 shadow-xs">{visible.map((item, i) => renderRow(item, i + 1))}</ul>
+    <div className="bg-white rounded-xl border border-gray-100 shadow-xs p-1.5">
+      <ul>{visible.map((item, i) => renderRow(item, i + 1))}</ul>
 
       {items.length > COLLAPSED_COUNT && (
-        <div className="flex justify-center">
+        <div className="flex justify-center border-t border-gray-100 mt-1.5 pt-2.5 pb-1.5">
           <button
             type="button"
             onClick={() => setShowAll((v) => !v)}
