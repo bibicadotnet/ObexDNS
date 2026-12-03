@@ -278,6 +278,26 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
         ? url.hostname
         : '';
 
+    // VPS: the DNS server's address is simply the address of its own domain.
+    // No CDN skipping and no outbound-IP probing (that is only needed on Cloudflare, which has no fixed IP).
+    if (isServerfull && candidateDomain) {
+      const host = candidateDomain.replace(/^\[|\]$/g, '');
+      let ip: string | undefined;
+      if (isIPv4(host) || isIPv6(host)) {
+        if (isPublicInternetIP(host)) ip = host;
+      } else {
+        const resolved = await resolveHostIps(candidateDomain, true);
+        ip = [...resolved.ipv4, ...resolved.ipv6].find((addr) => isPublicInternetIP(addr));
+      }
+      if (ip) {
+        const geo = await fetchGeoIP(ip).catch(() => null);
+        const extra = { source: 'domain', domain: candidateDomain, mode };
+        return jsonResponse(
+          geo ? buildGeoApiPayload(ip, geo, isLocalGeoReady(), extra) : { success: true, ip, ...extra }
+        );
+      }
+    }
+
     let fallbackDomainResult: { ip: string; geo: GeoIP } | null = null;
 
     if (candidateDomain) {
