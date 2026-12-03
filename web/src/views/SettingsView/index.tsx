@@ -51,8 +51,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ profileId, toasterRe
 
   // DNS 测试相关状态
   const [testInput, setTestInput] = useState({
-    domain: "o-o.myaddr.l.google.com",
-    type: "TXT",
+    domain: "v16-webapp-prime.tiktok.com",
+    type: "A",
   });
   const [testResult, setTestResult] = useState<TestResponse | null>(null);
   const [testing, setTesting] = useState(false);
