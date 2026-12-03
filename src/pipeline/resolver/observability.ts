@@ -274,7 +274,12 @@ export function recordFailure(
       typeof cause === "object" && cause && "message" in cause
         ? String((cause as { message: unknown }).message)
         : String(cause);
-    errorDetail += ` (Cause: ${causeMsg})`;
+    // The system error code (ECONNRESET, ETIMEDOUT, ERR_HTTP2_...) says more than the message; show what the
+    // message does not already say.
+    const causeCode =
+      typeof cause === "object" && cause && "code" in cause ? String((cause as { code: unknown }).code) : "";
+    const shown = causeCode && !causeMsg.includes(causeCode) ? `${causeCode}: ${causeMsg}` : causeMsg;
+    if (!errorDetail.includes(shown)) errorDetail += ` (Cause: ${shown})`;
   }
 
   const failReason =
@@ -332,8 +337,10 @@ export function recordFailure(
   const effectiveDiagMethod = diagMethod || "POST";
 
   // Console trace for every profile, also those that never write query logs. No domain or client IP here.
+  // An HTTP error shows what the upstream said (plain text only, HTML is never kept), so a 502 is not just a number.
+  const bodyNote = status > 0 ? (responseBodySnippet ? `, upstream said: "${responseBodySnippet.slice(0, 200)}"` : ", no text in the upstream response") : "";
   warnUpstream(
-    `${effectiveDiagMethod} ${upstreamHost(diagTarget)} failed after ${failLatency} ms: ${status > 0 ? failReason : errorDetail}`
+    `${effectiveDiagMethod} ${upstreamHost(diagTarget)} failed after ${failLatency} ms: ${status > 0 ? failReason : errorDetail}${bodyNote}`
   );
 
   return {

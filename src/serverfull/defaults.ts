@@ -79,11 +79,11 @@ SERVERFULL_HTTPS_PORT=443
 
 # Custom Server Location displayed in Setup Guide, Query Logs, and Log Details (useful for Anycast IPs or hiding real location, format: Name, CountryCode)
 # Tuỳ chỉnh vị trí hiển thị của Server tại Setup Guide, Query Logs và Log Details (hữu ích cho IP Anycast hoặc muốn ẩn vị trí thật, định dạng: Tên, Mã quốc gia)
-# SERVERFULL_LOCATION=BunnyCDN, SG
+# SERVERFULL_LOCATION=Private, SG
 
 # Additional domains for SSL (comma-separated), added to SERVERFULL_DOT_DOMAIN: the certificate covers both. Automatically issues base and wildcard (*.domain).
 # Muốn thêm domain khác thì điền vào đây, phân tách bằng dấu phẩy; chứng chỉ phủ cả các domain này lẫn SERVERFULL_DOT_DOMAIN. Hệ thống tự cấp cả domain chính và wildcard.
-# CERTBOT_DOMAINS=user.bibica.net,dns.bibica.net,doh.bibica.net
+# CERTBOT_DOMAINS=user.example.com,doh.example.com
 
 # Cloudflare API Token for automated SSL (requires Zone -> DNS -> Edit).
 # Token API Cloudflare để tự cấp và gia hạn SSL (yêu cầu quyền Zone -> DNS -> Edit).

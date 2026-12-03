@@ -43,6 +43,8 @@ export function getHedgeMs(): number {
  * Connection pool managing active ClientHttp2Session instances per origin.
  */
 export class Http2SessionPool {
+  /** Per session: when it was opened, when (if ever) the TLS/HTTP2 handshake finished, and its last error. */
+  private meta = new WeakMap<ClientHttp2Session, { openedAt: number; connectedAt?: number; settingsAt?: number; error?: string }>();
   private sessions = new Map<string, ClientHttp2Session>();
   /** Short-lived hedge sessions not (yet) promoted to the pool. */
   private candidates = new Map<string, { session: ClientHttp2Session; createdAt: number }>();
@@ -61,6 +63,17 @@ export class Http2SessionPool {
   /** Opens a new session with the standard handlers. Does NOT put it in the pool. */
   private connect(origin: string, http2: typeof import('node:http2')): ClientHttp2Session {
     const session = http2.connect(origin);
+    const info: { openedAt: number; connectedAt?: number; settingsAt?: number; error?: string } = { openedAt: Date.now() };
+    this.meta.set(session, info);
+    session.once('connect', () => {
+      info.connectedAt = Date.now();
+    });
+    session.once('remoteSettings', () => {
+      info.settingsAt = Date.now();
+    });
+    session.on('error', (err: NodeJS.ErrnoException) => {
+      info.error = err.code ? `${err.code}: ${err.message}` : err.message;
+    });
     const evict = () => {
       if (this.sessions.get(origin) === session) this.sessions.delete(origin);
       if (this.candidates.get(origin)?.session === session) this.candidates.delete(origin);
@@ -153,10 +166,32 @@ export class Http2SessionPool {
       let lastErr: Error | null = null;
       let firstSession: ClientHttp2Session | null = null;
       const cancels: Array<() => void> = [];
+      /** What each attempt saw, so a timeout can say where it got stuck. */
+      const trace: Array<{ hedge: boolean; session: ClientHttp2Session; sentAt: number; gotResponse: boolean; bytes: number }> = [];
 
       const overall = setTimeout(() => {
-        finish(new Error(`HTTP/2 Request Timeout (${timeoutMs}ms)`));
+        finish(new Error(`HTTP/2 Request Timeout (${timeoutMs}ms)${describeAttempts()}`));
       }, timeoutMs);
+
+      /** " [session #1: connected 41 ms after opening, request sent, no response headers; ...]" */
+      const describeAttempts = (): string => {
+        if (trace.length === 0) return ' [no attempt started]';
+        const now = Date.now();
+        const parts = trace.map((a, i) => {
+          const m = this.meta.get(a.session);
+          // 'connect' = the TCP / TLS connection is up; the HTTP/2 handshake is done once the server's SETTINGS arrive.
+          const conn = m?.connectedAt !== undefined
+            ? `connected ${m.connectedAt - m.openedAt} ms after opening`
+            : `not connected after ${now - (m?.openedAt ?? a.sentAt)} ms`;
+          const alpn = m?.connectedAt !== undefined && a.session.alpnProtocol ? `, ${a.session.alpnProtocol}` : '';
+          const hs = m?.connectedAt !== undefined && m.settingsAt === undefined ? ', no HTTP/2 settings from the server' : '';
+          const resp = a.gotResponse ? `response headers received, ${a.bytes} body bytes` : 'no response headers';
+          const err = m?.error ? `, session error ${m.error}` : '';
+          return `${label(a)} #${i + 1}: ${conn}${alpn}${hs}, ${resp}${err}`;
+        });
+        return ` [${parts.join('; ')}]`;
+      };
+      const label = (a: { hedge: boolean }) => (a.hedge ? 'retry session' : 'session');
       const hedgeTimer = setTimeout(() => launch(true), getHedgeMs());
 
       const finish = (err: Error | null, res?: Http2Response) => {
@@ -208,6 +243,8 @@ export class Http2SessionPool {
           } catch { }
         });
 
+        const step = { hedge, session, sentAt: Date.now(), gotResponse: false, bytes: 0 };
+        trace.push(step);
         let status = 0;
         let gotResponse = false;
         const chunks: Buffer[] = [];
@@ -215,11 +252,13 @@ export class Http2SessionPool {
 
         req.on('response', (headers) => {
           gotResponse = true;
+          step.gotResponse = true;
           status = Number(headers[http2.constants.HTTP2_HEADER_STATUS]) || 0;
           responseHeaders = headers;
         });
         req.on('data', (chunk: Buffer) => {
           chunks.push(chunk);
+          step.bytes += chunk.length;
         });
         req.on('end', () => {
           if (cancelled) return;

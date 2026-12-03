@@ -368,7 +368,7 @@ export async function fetchFromUpstream(
         }
         // Strict RFC 8484 §5.2: Minimum HTTP version is HTTP/2. Do NOT fall back to HTTP/1.1 fetch.
         const errMsg = h2Err instanceof Error ? h2Err.message : String(h2Err);
-        throw new Error(`Upstream HTTP/2 request failed: ${errMsg}`);
+        throw new Error(`Upstream HTTP/2 request failed: ${errMsg}`, { cause: h2Err });
       }
     }
 
