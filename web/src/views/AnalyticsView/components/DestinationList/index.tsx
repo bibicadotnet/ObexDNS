@@ -123,26 +123,33 @@ export const DestinationList: React.FC<DestinationListProps> = ({
   // Bars are scaled to the largest destination so small shares stay readable.
   const barWidth = (item: RankedItem) => Math.max(2, Math.min(100, (item.share / topShare) * 100));
 
+  /** Sub-list of a destination: its own bordered, zebra-striped mini list so it reads as a child of the row above. */
   const renderIsps = (item: RankedItem) => {
     const isps = ispCache[item.code] || [];
     return (
-      <>
+      <div>
         <div className="text-[11px] font-semibold uppercase opacity-60 mb-1.5">{t("analytics.topIsps", "Top ISPs")}</div>
         {loadingCode === item.code && isps.length === 0 ? (
           <div className="text-xs text-gray-400 italic">{t("analytics.loading", "Loading...")}</div>
         ) : isps.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-1 max-w-3xl">
-            {isps.slice(0, 10).map((isp) => (
-              <div key={isp.name} className="flex items-center justify-between gap-2 text-xs">
-                <span className="truncate text-gray-700" title={isp.name}>{isp.name}</span>
-                <span className="font-mono text-[11px] text-gray-500 shrink-0">{isp.count.toLocaleString()}</span>
-              </div>
+          <ul className="rounded-lg border border-gray-200 overflow-hidden bg-white">
+            {isps.slice(0, 10).map((isp, i) => (
+              <li
+                key={isp.name}
+                className={`flex items-center gap-3 px-3 py-2 text-xs ${i % 2 === 0 ? "bg-gray-50" : "bg-white"} ${
+                  i > 0 ? "border-t border-gray-100" : ""
+                }`}
+              >
+                <span className="w-4 shrink-0 font-mono opacity-30">{i + 1}</span>
+                <span className="flex-1 min-w-0 truncate text-gray-700" title={isp.name}>{isp.name}</span>
+                <span className="shrink-0 font-mono text-[11px] text-gray-500">{isp.count.toLocaleString()}</span>
+              </li>
             ))}
-          </div>
+          </ul>
         ) : (
           <div className="text-xs text-gray-400 italic">{t("analytics.noData", "No data")}</div>
         )}
-      </>
+      </div>
     );
   };
 
@@ -153,10 +160,12 @@ export const DestinationList: React.FC<DestinationListProps> = ({
     }
   };
 
-  const renderRow = (item: RankedItem) => {
+  const renderRow = (item: RankedItem, index: number) => {
     const isAnycast = item.code === ANYCAST;
     const open = selectedCode === item.code;
     const label = labelOf(item);
+    // Own zebra (gray, white, ...) instead of the global striped rule: the ISP row below must not shift it.
+    const zebra = open ? "bg-blue-50/60" : index % 2 === 0 ? "bg-gray-50" : "bg-white";
     return (
       <React.Fragment key={item.code}>
         <tr
@@ -165,8 +174,9 @@ export const DestinationList: React.FC<DestinationListProps> = ({
           aria-expanded={open}
           onClick={() => void toggle(item.code)}
           onKeyDown={keyActivate(item.code)}
-          className="cursor-pointer"
+          className={`cursor-pointer ${zebra}`}
         >
+          <td className="align-middle w-8 opacity-30 font-mono text-xs">{index + 1}</td>
           <td className="align-middle whitespace-nowrap">
             <span className="flex items-center gap-1.5">
               <Tag minimal>{isAnycast ? "🌐" : getFlagEmoji(item.code)}</Tag>
@@ -192,15 +202,18 @@ export const DestinationList: React.FC<DestinationListProps> = ({
           </td>
         </tr>
         {open && (
-          <tr>
-            <td colSpan={3} className="bg-blue-50/40!">{renderIsps(item)}</td>
+          <tr className="bg-white">
+            <td colSpan={4} className="pt-1! pb-3!">
+              {/* Indented past the rank column with a connector line: clearly a child of the row above. */}
+              <div className="ml-8 pl-4 border-l-2 border-blue-300">{renderIsps(item)}</div>
+            </td>
           </tr>
         )}
       </React.Fragment>
     );
   };
 
-  const renderCard = (item: RankedItem) => {
+  const renderCard = (item: RankedItem, index: number) => {
     const isAnycast = item.code === ANYCAST;
     const open = selectedCode === item.code;
     const label = labelOf(item);
@@ -212,16 +225,17 @@ export const DestinationList: React.FC<DestinationListProps> = ({
           aria-expanded={open}
           onClick={() => void toggle(item.code)}
           onKeyDown={keyActivate(item.code)}
-          className="p-3 space-y-2 cursor-pointer"
+          className={`p-3 space-y-2 cursor-pointer ${open ? "bg-blue-50/60" : ""}`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 min-w-0">
+              <span className="w-5 shrink-0 font-mono text-xs opacity-30">{index + 1}</span>
               <Tag minimal className="shrink-0">{isAnycast ? "🌐" : getFlagEmoji(item.code)}</Tag>
               <span className="text-xs font-medium text-gray-800 truncate" title={label}>{label}</span>
             </span>
-            <span className="shrink-0">
+            <span className="flex items-center gap-1.5 shrink-0">
               <Tag minimal className="font-bold">{item.count.toLocaleString()}</Tag>
-              <ChevronDown size={13} className={`inline-block ml-1.5 -mt-0.5 opacity-40 transition-transform ${open ? "rotate-180" : ""}`} />
+              <ChevronDown size={13} className={`opacity-40 transition-transform ${open ? "rotate-180" : ""}`} />
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -234,7 +248,11 @@ export const DestinationList: React.FC<DestinationListProps> = ({
             <span className="w-11 shrink-0 text-right font-mono text-[11px] text-gray-500">{item.share.toFixed(1)}%</span>
           </div>
         </div>
-        {open && <div className="px-3 py-2.5 border-t border-gray-100 bg-blue-50/40">{renderIsps(item)}</div>}
+        {open && (
+          <div className="px-3 py-3 border-t border-gray-100">
+            <div className="pl-3 border-l-2 border-blue-300">{renderIsps(item)}</div>
+          </div>
+        )}
       </div>
     );
   };
@@ -244,9 +262,10 @@ export const DestinationList: React.FC<DestinationListProps> = ({
       {showCards ? (
         <div className="flex flex-col gap-3 mt-2">{visible.map(renderCard)}</div>
       ) : (
-        <HTMLTable striped interactive className="w-full mt-2">
+        <HTMLTable interactive className="w-full mt-2">
           <thead>
             <tr>
+              <th className="w-8" />
               <th className="text-xs uppercase opacity-60">{t("analytics.location", "Location")}</th>
               <th className="text-xs uppercase opacity-60">{t("analytics.share", "Share")}</th>
               <th className="text-xs uppercase opacity-60"><span className="flex justify-end">{t("analytics.queries", "Queries")}</span></th>
