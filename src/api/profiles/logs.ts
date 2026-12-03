@@ -7,7 +7,6 @@ import { isServerfullEnv } from "../../utils/serverfullEnv";
 import { pipelineCache } from "../../pipeline/cache";
 import { alignRangeToMinutes, describeAnalyticsWindow } from "../../models/log/aggregation";
 import { analyticsCachePolicy } from "../../utils/analyticsCache";
-import { invalidateAnalyticsMemo, memoAnalytics } from "../../utils/analyticsMemo";
 import { READ_PRIORITY, withReadContext } from "../../utils/readContext";
 import { effectiveLogRetentionDays, resolveCustomRange, retentionThreshold, roleRetentionCap } from "../../utils/logRange";
 import { envNumber } from "../../utils/envNumber";
@@ -77,7 +76,6 @@ export async function handleProfileLogsAndAnalyticsRequest(
 
     if (request.method === 'DELETE') {
       await logModel.deleteByProfile(profileId);
-      invalidateAnalyticsMemo(profileId);
       if (env.CF_ZONE_ID && env.CF_PURGE_TOKEN) {
         ctx.waitUntil(pipelineCache.purgeTags(env, [`analytics-${profileId}`]).catch(() => {}));
       }
@@ -341,19 +339,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
         if (subResource === 'destinations') return readModel.getDestinations(profileId, since, until, accessPointId, safeLimit);
         return readModel.getISPByCountry(profileId, urlParams.get('country_code') || undefined, since, until, accessPointId, safeLimit);
       };
-      // `sig` fires when every client waiting on this computation has gone away.
-      const computeSub = (sig: AbortSignal): Promise<any> => reading(readPriority, computeSubInner, sig);
-
-      let data: any;
-      let memoStatus = 'MISS';
-      if (isServerfull) {
-        // `exact` counts (Query Logs header) are never kept: single-flight only. The rest lives one cache bucket.
-        const r = await memoAnalytics(subCacheKey, exact ? 0 : cachePolicy.bucketSec * 1000, computeSub, fresh, request.signal);
-        data = r.value;
-        memoStatus = r.status;
-      } else {
-        data = await computeSub(request.signal);
-      }
+      const data: any = await reading(readPriority, computeSubInner, request.signal);
 
       if (!exact && cache) {
         await cacheUtils.set(cache, subCacheKey, data, cachePolicy.bucketSec, [`analytics-${profileId}`]);
@@ -361,7 +347,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
       return new Response(JSON.stringify(data), {
         headers: {
           'Content-Type': 'application/json',
-          'X-Cache': memoStatus,
+          'X-Cache': 'MISS',
           'Cache-Control': exact ? 'no-cache, no-store' : 'private, no-cache'
         }
       });
@@ -398,16 +384,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
         aligned_until: win.alignedUntil
       };
     };
-    const computeAll = (sig: AbortSignal) => reading(analyticsPriority, computeAllInner, sig);
-    let analytics: Awaited<ReturnType<typeof computeAllInner>>;
-    let unifiedStatus = 'MISS';
-    if (isServerfull) {
-      const r = await memoAnalytics(cacheKey, cachePolicy.bucketSec * 1000, computeAll, fresh, request.signal);
-      analytics = r.value;
-      unifiedStatus = r.status;
-    } else {
-      analytics = await computeAll(request.signal);
-    }
+    const analytics = await reading(analyticsPriority, computeAllInner, request.signal);
     if (cache) {
       await cacheUtils.set(cache, cacheKey, analytics, cachePolicy.bucketSec, [`analytics-${profileId}`]);
     }
@@ -415,7 +392,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
     return new Response(JSON.stringify(analytics), {
       headers: {
         'Content-Type': 'application/json',
-        'X-Cache': unifiedStatus,
+        'X-Cache': 'MISS',
         'Cache-Control': 'private, no-cache'
       }
     });

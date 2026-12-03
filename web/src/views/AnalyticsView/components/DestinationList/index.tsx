@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect } from "react";
-import { Globe, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { fetchDestinationIsps, type IspStat } from "./utils/fetchIsps";
@@ -30,7 +30,7 @@ interface RankedItem {
 const ANYCAST = "ANYCAST";
 const COLLAPSED_COUNT = 10;
 
-/** Ranked list of traffic destinations by country, with Anycast / Global Edge kept apart (it has no country). */
+/** Ranked list of traffic destinations; Anycast / Global Edge is one more row of the same ranking. */
 export const DestinationList: React.FC<DestinationListProps> = ({
   destinations,
   profileId,
@@ -50,7 +50,7 @@ export const DestinationList: React.FC<DestinationListProps> = ({
     setSelectedCode(null);
   }, [profileId, range, customRange, accessPointId]);
 
-  const { countries, anycast, total } = useMemo(() => {
+  const { items, total } = useMemo(() => {
     const byCode = new Map<string, { name: string; count: number }>();
     let anycastCount = 0;
     for (const d of destinations) {
@@ -74,14 +74,10 @@ export const DestinationList: React.FC<DestinationListProps> = ({
     byCode.forEach((v) => (countrySum += v.count));
     const totalCount = countrySum + anycastCount;
     const share = (n: number) => (totalCount > 0 ? (n / totalCount) * 100 : 0);
-    const ranked: RankedItem[] = Array.from(byCode, ([code, v]) => ({ code, name: v.name, count: v.count, share: share(v.count) })).sort(
-      (a, b) => b.count - a.count
-    );
-    return {
-      countries: ranked,
-      anycast: anycastCount > 0 ? ({ code: ANYCAST, name: "Anycast", count: anycastCount, share: share(anycastCount) } as RankedItem) : null,
-      total: totalCount,
-    };
+    const ranked: RankedItem[] = Array.from(byCode, ([code, v]) => ({ code, name: v.name, count: v.count, share: share(v.count) }));
+    if (anycastCount > 0) ranked.push({ code: ANYCAST, name: "Anycast", count: anycastCount, share: share(anycastCount) });
+    ranked.sort((a, b) => b.count - a.count);
+    return { items: ranked, total: totalCount };
   }, [destinations]);
 
   const toggle = useCallback(
@@ -107,10 +103,10 @@ export const DestinationList: React.FC<DestinationListProps> = ({
     return <div className="text-xs text-gray-400 italic py-4 text-center">{t("analytics.noData", "No data")}</div>;
   }
 
-  const visible = showAll ? countries : countries.slice(0, COLLAPSED_COUNT);
-  const topShare = countries[0]?.share || 1;
+  const visible = showAll ? items : items.slice(0, COLLAPSED_COUNT);
+  const topShare = items[0]?.share || 1;
 
-  const renderRow = (item: RankedItem, rank: number | null) => {
+  const renderRow = (item: RankedItem, rank: number) => {
     const isAnycast = item.code === ANYCAST;
     const open = selectedCode === item.code;
     const label = isAnycast
@@ -130,9 +126,9 @@ export const DestinationList: React.FC<DestinationListProps> = ({
           }`}
         >
           <span className="w-5 shrink-0 text-right text-[11px] font-mono text-gray-400">
-            {isAnycast ? <Globe size={14} className="inline text-sky-600" /> : rank}
+            {rank}
           </span>
-          <span className="shrink-0 text-base leading-none">{getFlagEmoji(item.code)}</span>
+          <span className="shrink-0 text-base leading-none">{isAnycast ? "🌐" : getFlagEmoji(item.code)}</span>
           <span className="w-40 sm:w-52 shrink-0 truncate text-xs font-medium text-gray-800" title={label}>
             {label}
           </span>
@@ -172,18 +168,9 @@ export const DestinationList: React.FC<DestinationListProps> = ({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-gray-600">
-          {t("analytics.destinationBreakdown", "Top Destinations & Global Edge")}
-        </span>
-        <span className="text-[11px] text-gray-400 hidden sm:inline">
-          {t("analytics.clickToInspectIsps", "Click an item to inspect top networks / ISPs")}
-        </span>
-      </div>
-
       <ul className="bg-white rounded-xl border border-gray-100 p-1.5 shadow-xs">{visible.map((item, i) => renderRow(item, i + 1))}</ul>
 
-      {countries.length > COLLAPSED_COUNT && (
+      {items.length > COLLAPSED_COUNT && (
         <div className="flex justify-center">
           <button
             type="button"
@@ -192,17 +179,8 @@ export const DestinationList: React.FC<DestinationListProps> = ({
           >
             {showAll
               ? t("analytics.showLess", "Show less")
-              : t("analytics.showAllDestinations", "Show all ({{count}})", { count: countries.length })}
+              : t("analytics.showAllDestinations", "Show all ({{count}})", { count: items.length })}
           </button>
-        </div>
-      )}
-
-      {anycast && (
-        <div className="bg-sky-50/50 rounded-xl border border-sky-100 p-1.5">
-          <ul>{renderRow(anycast, null)}</ul>
-          <p className="px-2 pb-1.5 text-[11px] text-gray-500">
-            {t("analytics.anycastNote", "Anycast / Global Edge traffic is served from the nearest edge, so it has no single country and is listed separately.")}
-          </p>
         </div>
       )}
     </div>

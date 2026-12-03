@@ -12,7 +12,6 @@ import path from 'node:path';
 import { initServerfullDb } from '../src/serverfull/db';
 import { NodeD1ReadPool } from '../src/serverfull/readPool';
 import { READ_PRIORITY, withReadContext } from '../src/utils/readContext';
-import { memoAnalytics } from '../src/utils/analyticsMemo';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const HEAVY = 'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < ?) SELECT COUNT(*) AS n FROM c';
@@ -118,40 +117,7 @@ async function main() {
     console.log('  ok: aborting a short running query is cheap');
   }
 
-  // 6) shared computation: cancelled only when the last waiter leaves
-  {
-    const a = new AbortController();
-    const b = new AbortController();
-    let seen: AbortSignal | null = null;
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    const compute = async (sig: AbortSignal) => {
-      seen = sig;
-      await gate;
-      return 42;
-    };
-    const k = 'analytics:p:memo-cancel:1';
-    const pa = memoAnalytics(k, 1000, compute, false, a.signal);
-    const pb = memoAnalytics(k, 1000, compute, false, b.signal);
-    await sleep(10);
-    a.abort();
-    await assert.rejects(pa, (e: Error) => e.name === 'AbortError');
-    assert.strictEqual(seen!.aborted, false, 'one waiter left: computation keeps running');
-    release();
-    assert.strictEqual((await pb).value, 42);
-    assert.strictEqual((await memoAnalytics(k, 1000, compute)).status, 'HIT', 'answer kept for later');
-
-    const c = new AbortController();
-    let seen2: AbortSignal | null = null;
-    const pc = memoAnalytics('analytics:p:memo-cancel:2', 1000, async (s) => ((seen2 = s), new Promise<number>(() => {})), false, c.signal);
-    await sleep(10);
-    c.abort();
-    await assert.rejects(pc, (e: Error) => e.name === 'AbortError');
-    assert.strictEqual(seen2!.aborted, true, 'last waiter gone: computation is cancelled');
-    console.log('  ok: shared computation cancelled only when every waiter is gone');
-  }
-
-  // 7) a killed query really stops: its process is gone at once, nothing keeps burning CPU, no "busy" state
+  // 6) a killed query really stops: its process is gone at once, nothing keeps burning CPU, no "busy" state
   {
     await pool.stop();
     const p3 = new NodeD1ReadPool(db as any, dbPath);

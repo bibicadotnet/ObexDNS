@@ -543,9 +543,6 @@
     "syncStopped": "Sync stopped",
     "stopSync": "Stop sync",
     "anycastGlobalEdge": "Anycast / Global Edge",
-    "anycastNote": "Anycast / Global Edge traffic is served from the nearest edge, so it has no single country and is listed separately.",
-    "destinationBreakdown": "Top Destinations & Global Edge",
-    "clickToInspectIsps": "Click an item to inspect top networks / ISPs",
     "showAllDestinations": "Show all ({{count}})",
     "showLess": "Show less"
   },

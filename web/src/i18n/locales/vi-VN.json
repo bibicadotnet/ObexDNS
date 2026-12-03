@@ -543,9 +543,6 @@
     "syncStopped": "Đã dừng đồng bộ",
     "stopSync": "Dừng đồng bộ",
     "anycastGlobalEdge": "Anycast / Mạng biên toàn cầu",
-    "anycastNote": "Lưu lượng Anycast / Mạng biên toàn cầu được phục vụ từ điểm biên gần nhất nên không thuộc một quốc gia cụ thể, vì vậy được liệt kê riêng.",
-    "destinationBreakdown": "Phân bổ đích đến & Mạng biên",
-    "clickToInspectIsps": "Nhấn vào từng mục để xem nhà mạng / tổ chức hàng đầu",
     "showAllDestinations": "Xem tất cả ({{count}})",
     "showLess": "Thu gọn"
   },
