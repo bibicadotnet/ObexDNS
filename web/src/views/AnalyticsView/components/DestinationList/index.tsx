@@ -30,7 +30,7 @@ interface RankedItem {
 
 const ANYCAST = "ANYCAST";
 // Short lists are shown whole; only long ones collapse to the top rows.
-const COLLAPSE_ABOVE = 15;
+const COLLAPSE_ABOVE = 10;
 const COLLAPSED_COUNT = 10;
 
 /** Ranked list of traffic destinations; Anycast / Global Edge is one more row of the same ranking. */
@@ -204,9 +204,8 @@ export const DestinationList: React.FC<DestinationListProps> = ({
         <tbody>{visible.map(renderRows)}</tbody>
       </HTMLTable>
 
-      <div className="flex items-center justify-between gap-3 mt-3">
-        <span className="text-[11px] text-gray-400">{t("analytics.destinationsHint", "Click a country to see top ISPs")}</span>
-        {collapsible && (
+      {collapsible && (
+        <div className="flex justify-center mt-3">
           <button
             type="button"
             onClick={() => setShowAll((v) => !v)}
@@ -217,8 +216,8 @@ export const DestinationList: React.FC<DestinationListProps> = ({
               : t("analytics.showAllDestinations", "Show all ({{count}})", { count: items.length })}
             {showAll ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -545,7 +545,6 @@
     "anycastGlobalEdge": "Anycast / Global Edge",
     "showAllDestinations": "Show all ({{count}})",
     "showLess": "Show less",
-    "destinationsHint": "Click a country to see top ISPs",
     "share": "Share"
   },
   "logs": {
