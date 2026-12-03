@@ -1,5 +1,5 @@
 import { D1Database } from "@cloudflare/workers-types";
-import { LogAggregationModel, planRollupQuery, planHitRange } from "../aggregation";
+import { LogAggregationModel, planRollupQuery, planHitRange, rollupSegments } from "../aggregation";
 import {
   destCountryCodeExpr,
   destCountryNameExpr,
@@ -88,18 +88,24 @@ export class LogDestinationAnalytics {
       return results;
     }
 
-    let rollupWhere =
-      "profile_id = ? AND metric_type = 'dest' AND hour_timestamp >= ? AND hour_timestamp < ?";
-    const rollupParams: (string | number)[] = [profileId, plan.rollupFrom, plan.rollupTo];
-    if (accessPointId) {
-      rollupWhere += " AND access_point_id = ?";
-      rollupParams.push(accessPointId);
-    }
+    // Whole closed UTC days come from daily_rollups (1 row per key per day), the edges from hourly_rollups.
+    const dailyUntil = this.aggregation ? await this.aggregation.getDailyCompactedUntil(profileId) : 0;
+    const rollupParts = rollupSegments(plan.rollupFrom, plan.rollupTo, dailyUntil).map((seg) => {
+      let where = `profile_id = ? AND metric_type = 'dest' AND ${seg.col} >= ? AND ${seg.col} < ?`;
+      const params: (string | number)[] = [profileId, seg.from, seg.to];
+      if (accessPointId) {
+        where += " AND access_point_id = ?";
+        params.push(accessPointId);
+      }
+      return { table: seg.table, where, params };
+    });
+    const rollupWhere = rollupParts[0].where;
+    const rollupParams = rollupParts[0].params;
 
-    const subqueries: string[] = [
-      `SELECT key as country_code, sub_key as country, count FROM hourly_rollups WHERE ${rollupWhere}`
-    ];
-    const allParams: (string | number)[] = [...rollupParams];
+    const subqueries: string[] = rollupParts.map(
+      (p) => `SELECT key as country_code, sub_key as country, count FROM ${p.table} WHERE ${p.where}`
+    );
+    const allParams: (string | number)[] = rollupParts.flatMap((p) => p.params);
 
     for (const seg of [plan.head, plan.tail]) {
       if (!seg) continue;
@@ -126,7 +132,7 @@ export class LogDestinationAnalytics {
       const { results } = await this.db
         .prepare(
           `SELECT key as country_code, MAX(sub_key) as country, SUM(count) as count
-           FROM hourly_rollups WHERE ${rollupWhere}
+           FROM ${rollupParts[0].table} WHERE ${rollupWhere}
            GROUP BY key ORDER BY count DESC LIMIT ${limit}`
         )
         .bind(...rollupParams)
@@ -233,25 +239,27 @@ export class LogDestinationAnalytics {
       return [];
     }
 
-    let rollupWhere =
-      "profile_id = ? AND metric_type = 'isp' AND hour_timestamp >= ? AND hour_timestamp < ?";
-    const rollupParams: (string | number)[] = [profileId, plan.rollupFrom, plan.rollupTo];
-    if (normalizedCc) {
-      rollupWhere += " AND sub_key = ?";
-      rollupParams.push(normalizedCc);
-    }
-    if (accessPointId) {
-      rollupWhere += " AND access_point_id = ?";
-      rollupParams.push(accessPointId);
-    }
+    // Whole closed UTC days come from daily_rollups (1 row per key per day), the edges from hourly_rollups.
+    const dailyUntil = this.aggregation ? await this.aggregation.getDailyCompactedUntil(profileId) : 0;
+    const rollupParts =
+      plan.rollupTo > plan.rollupFrom
+        ? rollupSegments(plan.rollupFrom, plan.rollupTo, dailyUntil).map((seg) => {
+            let where = `profile_id = ? AND metric_type = 'isp' AND ${seg.col} >= ? AND ${seg.col} < ?`;
+            const params: (string | number)[] = [profileId, seg.from, seg.to];
+            if (normalizedCc) {
+              where += " AND sub_key = ?";
+              params.push(normalizedCc);
+            }
+            if (accessPointId) {
+              where += " AND access_point_id = ?";
+              params.push(accessPointId);
+            }
+            return { table: seg.table, where, params };
+          })
+        : [];
 
-    const subqueries: string[] = [];
-    const allParams: (string | number)[] = [];
-
-    if (plan.rollupTo > plan.rollupFrom) {
-      subqueries.push(`SELECT key as name, count FROM hourly_rollups WHERE ${rollupWhere}`);
-      allParams.push(...rollupParams);
-    }
+    const subqueries: string[] = rollupParts.map((p) => `SELECT key as name, count FROM ${p.table} WHERE ${p.where}`);
+    const allParams: (string | number)[] = rollupParts.flatMap((p) => p.params);
 
     for (const seg of [plan.head, plan.tail]) {
       if (!seg) continue;
@@ -269,14 +277,14 @@ export class LogDestinationAnalytics {
 
     if (subqueries.length === 0) return [];
 
-    if (subqueries.length === 1 && plan.rollupTo > plan.rollupFrom) {
+    if (subqueries.length === 1 && rollupParts.length === 1) {
       const { results } = await this.db
         .prepare(
           `SELECT key as name, SUM(count) as count
-           FROM hourly_rollups WHERE ${rollupWhere}
+           FROM ${rollupParts[0].table} WHERE ${rollupParts[0].where}
            GROUP BY key ORDER BY count DESC LIMIT ${limit}`
         )
-        .bind(...rollupParams)
+        .bind(...rollupParts[0].params)
         .all<{ name: string | null; count: number }>();
       return results.map((r) => ({ name: r.name || "Unknown", count: r.count }));
     }

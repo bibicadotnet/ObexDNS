@@ -576,9 +576,23 @@ SUBSTITUTE_DOMAIN=www.okx.com
 # Giữ giá trị này trong khoảng 2000-3000 để tránh khoá đồng bộ SQLite quá lâu, đảm bảo phân giải DNS không bị đứng hay gián đoạn.
 # LOG_CLEANUP_CHUNK_SIZE=2500
 
-# Pause duration in milliseconds between cleanup chunks (and between chunks of a cache-hit counter backlog) to yield the event loop and keep DNS responsive (default: 10).
-# Độ dài mỗi lần tạm nghỉ (sleep nhường event loop) giữa các mẻ xoá log và giữa các mẻ ghi bộ đếm cache hit để phân giải DNS luôn mượt (mili giây, mặc định: 10).
+# Pause duration in milliseconds between cleanup chunks (and between chunks of a cache-hit counter backlog, and between the statements that fold hourly rollups into daily rollups) to yield the event loop and keep DNS responsive (default: 10).
+# Độ dài mỗi lần tạm nghỉ (sleep nhường event loop) giữa các mẻ xoá log, giữa các mẻ ghi bộ đếm cache hit và giữa các lệnh gộp bảng theo giờ thành bảng theo ngày để phân giải DNS luôn mượt (mili giây, mặc định: 10).
 # LOG_CLEANUP_YIELD_SLEEP_MS=10
+
+# Daily analytics statistics: when a day (UTC) is over, the cleanup cron adds up its hourly statistics into one row per key per day, so 7-30 day Analytics ranges read far fewer rows. It runs like log cleanup: small steps (one profile, one day, one statistic type per statement) with a pause of LOG_CLEANUP_YIELD_SLEEP_MS after each, so DNS keeps being answered. Raw logs are not read or deleted by this step.
+# Maximum profile-days folded per cleanup cycle (default: 0 = unlimited, folds everything that is waiting). Example: 3 profiles with 30 days waiting = 90 profile-days. The first run after upgrading has the most to do; afterwards it is about 1 per profile per day. With a limit, the rest is folded in later cycles and Analytics keeps reading those days from the hourly statistics.
+# Thống kê theo ngày: khi một ngày (UTC) kết thúc, cron dọn dẹp cộng thống kê theo giờ của ngày đó thành một dòng cho mỗi khoá mỗi ngày, để Analytics khoảng 7-30 ngày đọc ít dòng hơn nhiều. Cách chạy giống xoá log: chia thành bước nhỏ (mỗi lệnh gồm một profile, một ngày, một loại thống kê), sau mỗi lệnh nghỉ LOG_CLEANUP_YIELD_SLEEP_MS để DNS vẫn được trả lời. Bước này không đọc và không xoá log thô.
+# Số profile-ngày tối đa được gộp trong một lượt dọn dẹp (mặc định: 0 = không giới hạn, gộp hết phần đang chờ). Ví dụ: 3 profile, mỗi profile còn 30 ngày chưa gộp = 90 profile-ngày. Lượt đầu sau khi nâng cấp nhiều việc nhất; sau đó mỗi profile chỉ thêm khoảng 1 mỗi ngày. Nếu đặt giới hạn, phần còn lại được gộp ở các lượt sau, trong lúc đó Analytics vẫn đọc những ngày ấy từ thống kê theo giờ.
+# DAILY_ROLLUP_BATCH_LIMIT=0
+
+# Order of work: days folded for one profile before moving to the next one (default: 2, min: 1). It does not limit the total.
+# Thứ tự làm việc: số ngày gộp cho một profile trước khi chuyển sang profile kế tiếp (mặc định: 2, tối thiểu: 1). Không giới hạn tổng khối lượng.
+# DAILY_ROLLUP_DAYS_PER_PASS=2
+
+# Hours to wait after a day ends before folding it, so late counter writes have landed (default: 3, min: 1).
+# Số giờ chờ sau khi một ngày kết thúc mới gộp, để các lần ghi bộ đếm đến muộn kịp vào (mặc định: 3, tối thiểu: 1).
+# DAILY_ROLLUP_LAG_HOURS=3
 
 # Cache hits are served from RAM without a log row; they are counted in memory and written into the hourly analytics rollups every 15s.
 # Maximum counter rows written per db.batch() (default: 200, min: 20). Larger backlogs are written in several chunks separated by LOG_CLEANUP_YIELD_SLEEP_MS.

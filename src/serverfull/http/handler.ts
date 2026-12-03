@@ -182,17 +182,22 @@ export function createHttpRequestHandler(
         body = buffered;
       }
 
-      // Fires when the client goes away before the response was fully sent (tab closed, range switched, fetch
-      // aborted). Lets queued read-only reports be dropped instead of running for nobody.
-      const gone = new AbortController();
-      res.once('close', () => {
-        if (!res.writableFinished) gone.abort();
-      });
+      // Management API only (Query Logs / Analytics): tell the read workers when the client goes away before the
+      // response was fully sent (tab closed, range switched), so queued reports are dropped instead of running for
+      // nobody. DNS (DoH) requests never read reports, so they get no controller and no listener.
+      let gone: AbortController | undefined;
+      if (fullUrl.pathname.startsWith('/api/')) {
+        gone = new AbortController();
+        const ac = gone;
+        res.once('close', () => {
+          if (!res.writableFinished) ac.abort();
+        });
+      }
       const request = new Request(fullUrl.toString(), {
         method: req.method,
         headers,
         body,
-        signal: gone.signal,
+        ...(gone ? { signal: gone.signal } : {}),
         // @ts-ignore
         duplex: 'half'
       });

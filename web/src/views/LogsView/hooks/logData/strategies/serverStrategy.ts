@@ -4,7 +4,7 @@
  */
 
 import type { LogEntry, TimeRange } from "../../../types";
-import { getProfileLogs, getProfileAnalytics } from "../../../../../services";
+import { getProfileLogs, getProfileLogsPage, getProfileAnalytics } from "../../../../../services";
 import { buildSummaryParams, summarizeActionCounts, type LogStats } from "../utils/stats";
 
 export interface ServerStrategyParams {
@@ -23,6 +23,12 @@ export interface ServerStrategyParams {
   lastTimestamp?: number;
   /** id of the last row shown; with lastTimestamp it forms the (timestamp, id) keyset cursor. */
   lastId?: number;
+  /**
+   * Windowed scan (filtered list): the server reads only `windowSec` seconds below the cursor and answers with
+   * where it stopped. `scanCursor` continues a scan started by an earlier call.
+   */
+  windowSec?: number;
+  scanCursor?: { before: number; beforeId?: number };
   /** Manual Refresh: the server applies its refresh pause to this request. */
   fresh?: boolean;
   signal: AbortSignal;
@@ -30,6 +36,8 @@ export interface ServerStrategyParams {
 
 export interface ServerStrategyResult {
   logs: LogEntry[];
+  /** Windowed scan only: continuation cursor and whether the whole range has been scanned. */
+  scan?: { cursor?: number; cursorId?: number; complete: boolean };
   /**
    * Header counters. Resolved separately: the (exact, full-range) count is the slowest query of the page, so the
    * list is shown as soon as the rows arrive and the numbers fill in afterwards. Never rejects; null on failure.
@@ -56,6 +64,8 @@ export async function fetchServerLogs(params: ServerStrategyParams): Promise<Ser
     searchQuery,
     lastTimestamp,
     lastId,
+    windowSec,
+    scanCursor,
     fresh,
     signal
   } = params;
@@ -70,16 +80,22 @@ export async function fetchServerLogs(params: ServerStrategyParams): Promise<Ser
   if (destCountryFilter) urlParams.set("dest_country", destCountryFilter);
   if (ispFilter) urlParams.set("isp", ispFilter);
   if (searchQuery) urlParams.set("search", searchQuery);
-  if (!isInitial && lastTimestamp !== undefined) {
+  if (windowSec) urlParams.set("window", String(windowSec));
+  if (scanCursor) {
+    urlParams.set("before", String(scanCursor.before));
+    if (scanCursor.beforeId !== undefined) urlParams.set("before_id", String(scanCursor.beforeId));
+  } else if (!isInitial && lastTimestamp !== undefined) {
     urlParams.set("before", String(lastTimestamp));
     if (lastId !== undefined) urlParams.set("before_id", String(lastId));
   }
-  if (fresh && isInitial) urlParams.set("fresh", "true");
+  if (fresh && isInitial && !scanCursor) urlParams.set("fresh", "true");
 
-  const fetchLogsPromise = getProfileLogs(profileId, urlParams.toString(), { signal });
+  const fetchLogsPromise = windowSec
+    ? getProfileLogsPage(profileId, urlParams.toString(), { signal })
+    : getProfileLogs(profileId, urlParams.toString(), { signal });
   let statsPromise: Promise<LogStats | null> = Promise.resolve(null);
 
-  if (isInitial) {
+  if (isInitial && !scanCursor) {
     const statsParams = buildSummaryParams({
       range: currentRange,
       since,
@@ -95,10 +111,18 @@ export async function fetchServerLogs(params: ServerStrategyParams): Promise<Ser
       .catch(() => null);
   }
 
-  const logsData = await fetchLogsPromise;
+  const data = await fetchLogsPromise;
+  if (windowSec) {
+    const page = data as Awaited<ReturnType<typeof getProfileLogsPage>>;
+    return {
+      logs: page.rows || [],
+      scan: { cursor: page.cursor, cursorId: page.cursorId, complete: page.complete },
+      statsPromise
+    };
+  }
 
   return {
-    logs: logsData || [],
+    logs: (data as LogEntry[]) || [],
     statsPromise
   };
 }

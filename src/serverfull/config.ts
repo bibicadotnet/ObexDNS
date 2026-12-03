@@ -265,6 +265,15 @@ export function getServerfullConfig(cliArgs?: ServerfullCliArgs): { config: Serv
     LOG_CLEANUP_YIELD_SLEEP_MS: process.env.LOG_CLEANUP_YIELD_SLEEP_MS !== undefined && process.env.LOG_CLEANUP_YIELD_SLEEP_MS !== ''
       ? Number(process.env.LOG_CLEANUP_YIELD_SLEEP_MS)
       : 10,
+    DAILY_ROLLUP_BATCH_LIMIT: process.env.DAILY_ROLLUP_BATCH_LIMIT !== undefined && process.env.DAILY_ROLLUP_BATCH_LIMIT !== ''
+      ? Number(process.env.DAILY_ROLLUP_BATCH_LIMIT)
+      : 0, // 0 = fold the whole backlog, like log cleanup
+    DAILY_ROLLUP_DAYS_PER_PASS: process.env.DAILY_ROLLUP_DAYS_PER_PASS !== undefined && process.env.DAILY_ROLLUP_DAYS_PER_PASS !== ''
+      ? Number(process.env.DAILY_ROLLUP_DAYS_PER_PASS)
+      : 2,
+    DAILY_ROLLUP_LAG_HOURS: process.env.DAILY_ROLLUP_LAG_HOURS !== undefined && process.env.DAILY_ROLLUP_LAG_HOURS !== ''
+      ? Number(process.env.DAILY_ROLLUP_LAG_HOURS)
+      : 3,
     CACHE_HIT_FLUSH_CHUNK_SIZE: process.env.CACHE_HIT_FLUSH_CHUNK_SIZE !== undefined && process.env.CACHE_HIT_FLUSH_CHUNK_SIZE !== ''
       ? Number(process.env.CACHE_HIT_FLUSH_CHUNK_SIZE)
       : 200,

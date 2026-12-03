@@ -15,6 +15,10 @@ import { fetchGeoIP, isLocalGeoReady } from "../../utils/geoip";
 import { isPublicInternetIP } from "../../utils/validator";
 import { isServerClientIp, maskLogEntryForServerLocation, resolveServerIdentity } from "../../utils/serverIdentity";
 
+/** Bounds of one windowed scan step of the Query Logs list (seconds); the client grows the window from 5 min to 1 h. */
+const MIN_SCAN_WINDOW_SEC = 60;
+const MAX_SCAN_WINDOW_SEC = 3600;
+
 const jsonHeaders = { 'Content-Type': 'application/json' };
 
 /** 400 for a custom range that cannot contain any log: rejected before any query runs. */
@@ -209,12 +213,24 @@ export async function handleProfileLogsAndAnalyticsRequest(
       limit = 1000;
     }
 
+    // Windowed scan (`window` = seconds): the filtered list is read one short time window at a time, newest first,
+    // instead of one query over the whole range. A rare value costs a few small queries that each return at once,
+    // not one long query that blocks until the oldest row has been checked. Each answer carries where it stopped:
+    //   X-Logs-Cursor (+ X-Logs-Cursor-Id): pass back as before / before_id to continue;
+    //   X-Logs-Complete: 1 when the whole range has been scanned.
+    // Without `window` the response is the plain list, unchanged.
+    const windowSec = parseInt(urlParams.get('window') || '', 10);
+    const windowed = Number.isFinite(windowSec) && windowSec > 0;
+    const winSize = windowed ? Math.min(MAX_SCAN_WINDOW_SEC, Math.max(MIN_SCAN_WINDOW_SEC, windowSec)) : 0;
+    const upperExclusive = before ? parseInt(before) : until + 1;
+    const lowerBound = windowed ? Math.max(since, upperExclusive - winSize) : since;
+
     const results = await reading(READ_PRIORITY.logs, () => readModel.getLogs(profileId, {
-      since,
+      since: lowerBound,
       until,
       status: status || undefined,
       search: search || undefined,
-      before: before ? parseInt(before) : undefined,
+      before: windowed ? upperExclusive : (before ? parseInt(before) : undefined),
       beforeId: before ? beforeId : undefined,
       limit,
       access_point_id: accessPointId || undefined,
@@ -224,7 +240,15 @@ export async function handleProfileLogsAndAnalyticsRequest(
       record_type: recordType,
       geo_country: geoCountry,
       reason
-    }));
+    }, windowed));
+    const scanHeaders: Record<string, string> = {};
+    if (windowed) {
+      const full = results.length >= limit;
+      const last = results[results.length - 1];
+      scanHeaders['X-Logs-Cursor'] = String(full && last ? last.timestamp : lowerBound);
+      if (full && last && last.id !== undefined) scanHeaders['X-Logs-Cursor-Id'] = String(last.id);
+      scanHeaders['X-Logs-Complete'] = !full && lowerBound <= since ? '1' : '0';
+    }
     const requestCache = typeof caches !== 'undefined' ? (caches as any).default : null;
     const serverIdentity = env.SERVERFULL_LOCATION?.trim()
       ? await resolveServerIdentity(env, new URL(request.url).hostname, requestCache).catch(() => null)
@@ -232,7 +256,7 @@ export async function handleProfileLogsAndAnalyticsRequest(
     const maskedResults = serverIdentity
       ? results.map((row) => maskLogEntryForServerLocation(row, serverIdentity))
       : results;
-    return new Response(JSON.stringify(maskedResults), { headers: { 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify(maskedResults), { headers: { 'Content-Type': 'application/json', ...scanHeaders } });
   }
 
   // Handle Analytics endpoint: /api/profiles/:id/analytics

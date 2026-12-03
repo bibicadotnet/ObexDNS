@@ -1,5 +1,5 @@
 import { D1Database } from "@cloudflare/workers-types";
-import { LogAggregationModel, planRollupQuery, planHitRange } from "../aggregation";
+import { LogAggregationModel, planRollupQuery, planHitRange, rollupSegments } from "../aggregation";
 import { DomainCountResult } from "./types";
 
 /**
@@ -99,17 +99,23 @@ export class LogDomainAnalytics {
       return results;
     }
 
-    let rollupSql =
-      "SELECT key as domain, SUM(count) as count FROM hourly_rollups WHERE profile_id = ? AND metric_type = 'domain' AND sub_key = ? AND hour_timestamp >= ? AND hour_timestamp < ?";
-    const rollupParams: (string | number)[] = [profileId, action, plan.rollupFrom, plan.rollupTo];
-    if (accessPointId) {
-      rollupSql += " AND access_point_id = ?";
-      rollupParams.push(accessPointId);
-    }
-    rollupSql += " GROUP BY key";
+    // Whole closed UTC days come from daily_rollups (1 row per key per day), the edges from hourly_rollups.
+    const dailyUntil = this.aggregation ? await this.aggregation.getDailyCompactedUntil(profileId) : 0;
+    const rollupParts = rollupSegments(plan.rollupFrom, plan.rollupTo, dailyUntil).map((seg) => {
+      let sql = `SELECT key as domain, SUM(count) as count FROM ${seg.table} WHERE profile_id = ? AND metric_type = 'domain' AND sub_key = ? AND ${seg.col} >= ? AND ${seg.col} < ?`;
+      const params: (string | number)[] = [profileId, action, seg.from, seg.to];
+      if (accessPointId) {
+        sql += " AND access_point_id = ?";
+        params.push(accessPointId);
+      }
+      sql += " GROUP BY key";
+      return { sql, params };
+    });
+    const rollupSql = rollupParts[0].sql;
+    const rollupParams = rollupParts[0].params;
 
-    const subqueries: string[] = [rollupSql];
-    const allParams: (string | number)[] = [...rollupParams];
+    const subqueries: string[] = rollupParts.map((p) => p.sql);
+    const allParams: (string | number)[] = rollupParts.flatMap((p) => p.params);
 
     for (const seg of [plan.head, plan.tail]) {
       if (!seg) continue;

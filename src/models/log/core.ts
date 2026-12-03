@@ -3,6 +3,7 @@ import { Env, ResolutionLog } from "../../types";
 import { discardPendingLogs } from "../../pipeline/logBatcher";
 import { bumpProfileGeneration, clearBlockLogMarksFor, clearDnsCacheFor } from "../../pipeline/cache";
 import { destCountryCodeExpr, destIspExpr } from "./geoSql";
+import { rowRollupsReady } from "./aggregation";
 
 let logSeqCounter = 0;
 
@@ -41,6 +42,11 @@ export interface GetLogsOptions {
   reason?: string;
   record_type?: string;
 }
+
+/** Partial index for the "Failed" filter (migration 0069): FAIL rows are rare, the index is tiny. */
+const FAIL_INDEX = "idx_logs_profile_fail_time";
+/** A device active in more hours than this is read with the plain query (it fills a page almost at once). */
+const ACTIVE_HOURS_MAX = 96;
 
 /**
  * Core model handling raw resolution log persistence, point lookups,
@@ -124,7 +130,11 @@ export class LogCoreModel {
    * @param options - Filtering and pagination options.
    * @returns Array of resolution log records.
    */
-  async getLogs(profileId: string, options: GetLogsOptions): Promise<ResolutionLog[]> {
+  async getLogs(profileId: string, options: GetLogsOptions, hoursChecked = false): Promise<ResolutionLog[]> {
+    if (!hoursChecked && !options.export && options.access_point_id) {
+      const viaHours = await this.getLogsByActiveHours(profileId, options);
+      if (viaHours) return viaHours;
+    }
     let baseSelect = "";
     if (options.export) {
       baseSelect = `
@@ -212,21 +222,74 @@ export class LogCoreModel {
       queryStr += ` ORDER BY l.timestamp DESC, l.id DESC LIMIT ${limit}`;
     }
 
-    if (failOnly) {
-      // The planner prefers the primary key here (it already yields timestamp order) and then walks the whole
-      // range looking for rare FAIL rows, so the partial index is requested explicitly. If the migration has not
-      // been applied yet the hint fails with "no such index": fall back to the plain query instead of erroring.
-      const hinted = queryStr.replace(/FROM logs l\b/, "FROM logs l INDEXED BY idx_logs_profile_fail_time");
+    // The planner prefers the primary key here (it already yields timestamp order) and then walks the whole range
+    // looking for rare values, so the partial index of the filter is requested explicitly (FAIL: migration 0069). If the migration has not been applied yet the hint fails with "no such index":
+    // fall back to the plain query instead of erroring.
+    const hintIndex = failOnly ? FAIL_INDEX : null;
+    if (hintIndex) {
+      const hinted = queryStr.replace(/FROM logs l\b/, `FROM logs l INDEXED BY ${hintIndex}`);
       try {
         const { results } = await this.db.prepare(hinted).bind(...params).all<ResolutionLog>();
         return results;
       } catch (err) {
-        if (!/no such index/i.test(String((err as Error)?.message ?? err))) throw err;
+        if (!/no such index|no query solution/i.test(String((err as Error)?.message ?? err))) throw err;
       }
     }
 
     const { results } = await this.db.prepare(queryStr).bind(...params).all<ResolutionLog>();
     return results;
+  }
+
+  /**
+   * Query Logs list filtered by device: instead of walking every row of the window (a rare device has a handful of
+   * rows among millions), the exact per-hour row counts ('row' rollups, migration 0074, kept equal to `logs` by
+   * triggers) say which hours hold a row of that device (and action). Only those hours are read, newest first, until
+   * the page is full. A device with no row in the window answers without touching `logs`.
+   *
+   * Returns null when the plain query is the better choice: rollups not available, or the device appears in so many
+   * hours that the plain query already stops after one page.
+   */
+  private async getLogsByActiveHours(profileId: string, options: GetLogsOptions): Promise<ResolutionLog[] | null> {
+    if (!(await rowRollupsReady(this.db))) return null;
+    let limit = options.limit !== undefined && !isNaN(options.limit) && options.limit > 0 ? options.limit : 50;
+    if (limit > 1000) limit = 1000;
+
+    const upper = options.before !== undefined && options.before > 0 ? Math.min(options.until, options.before) : options.until;
+    if (upper < options.since) return [];
+
+    let sql =
+      "SELECT hour_timestamp AS h FROM hourly_rollups WHERE profile_id = ? AND metric_type = 'row' AND hour_timestamp >= ? AND hour_timestamp <= ? AND access_point_id = ? AND count > 0";
+    const params: (string | number)[] = [profileId, Math.floor(options.since / 3600) * 3600, upper, options.access_point_id as string];
+    if (options.status) {
+      sql += " AND key = ?";
+      params.push(options.status);
+    }
+    sql += " GROUP BY hour_timestamp ORDER BY hour_timestamp DESC LIMIT ?";
+    params.push(ACTIVE_HOURS_MAX + 1);
+
+    let hours: number[];
+    try {
+      const { results } = await this.db.prepare(sql).bind(...params).all<{ h: number }>();
+      hours = results.map((r) => r.h);
+    } catch {
+      return null;
+    }
+    if (hours.length === 0) return [];
+    if (hours.length > ACTIVE_HOURS_MAX) return null;
+
+    // Consecutive hours form one window; each window is read with the normal query (same filters, same order).
+    const out: ResolutionLog[] = [];
+    let i = 0;
+    while (i < hours.length && out.length < limit) {
+      let j = i;
+      while (j + 1 < hours.length && hours[j + 1] === hours[j] - 3600) j++;
+      const since = Math.max(options.since, hours[j]);
+      const until = Math.min(options.until, hours[i] + 3599);
+      const rows = await this.getLogs(profileId, { ...options, since, until, limit: limit - out.length }, true);
+      out.push(...rows);
+      i = j + 1;
+    }
+    return out;
   }
 
   /**
@@ -326,6 +389,12 @@ export class LogCoreModel {
     await this.deleteLogsChunked(profileId, undefined, chunkSize, yieldSleepMs);
     clearDnsCacheFor([profileId]);
     const result = await this.db.prepare("DELETE FROM hourly_rollups WHERE profile_id = ?").bind(profileId).run();
+    try {
+      await this.db.prepare("DELETE FROM daily_rollups WHERE profile_id = ?").bind(profileId).run();
+      await this.db.prepare("DELETE FROM rollup_daily_state WHERE profile_id = ?").bind(profileId).run();
+    } catch {
+      // daily tables absent on an older schema
+    }
     return result.success;
   }
 

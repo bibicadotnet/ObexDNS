@@ -49,8 +49,9 @@ export class LogModel {
     return this.core.insert(log);
   }
 
-  async getLogs(profileId: string, options: GetLogsOptions): Promise<ResolutionLog[]> {
-    return this.core.getLogs(profileId, options);
+  /** `windowed`: the caller already narrowed the range to one scan window, skip the active-hours shortcut. */
+  async getLogs(profileId: string, options: GetLogsOptions, windowed = false): Promise<ResolutionLog[]> {
+    return this.core.getLogs(profileId, options, windowed);
   }
 
   async getLog(profileId: string, logId: number, timestamp?: number): Promise<ResolutionLog | null> {

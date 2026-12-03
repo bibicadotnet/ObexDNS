@@ -1,5 +1,5 @@
 import { D1Database } from "@cloudflare/workers-types";
-import { LogAggregationModel, planRollupQuery, planHitRange } from "../aggregation";
+import { LogAggregationModel, planRollupQuery, planHitRange, rollupSegments } from "../aggregation";
 import { fetchGeoIP, isLocalGeoReady, type GeoIP } from "../../../utils/geoip";
 import { isPublicInternetIP } from "../../../utils/validator";
 import { ClientCountResult } from "./types";
@@ -117,18 +117,24 @@ export class LogClientAnalytics {
       return enrichClientsWithLocalGeo(results);
     }
 
-    let rollupWhere =
-      "profile_id = ? AND metric_type = 'client' AND hour_timestamp >= ? AND hour_timestamp < ?";
-    const rollupParams: (string | number)[] = [profileId, plan.rollupFrom, plan.rollupTo];
-    if (accessPointId) {
-      rollupWhere += " AND access_point_id = ?";
-      rollupParams.push(accessPointId);
-    }
+    // Whole closed UTC days come from daily_rollups (1 row per key per day), the edges from hourly_rollups.
+    const dailyUntil = this.aggregation ? await this.aggregation.getDailyCompactedUntil(profileId) : 0;
+    const rollupParts = rollupSegments(plan.rollupFrom, plan.rollupTo, dailyUntil).map((seg) => {
+      let where = `profile_id = ? AND metric_type = 'client' AND ${seg.col} >= ? AND ${seg.col} < ?`;
+      const params: (string | number)[] = [profileId, seg.from, seg.to];
+      if (accessPointId) {
+        where += " AND access_point_id = ?";
+        params.push(accessPointId);
+      }
+      return { table: seg.table, where, params };
+    });
+    const rollupWhere = rollupParts[0].where;
+    const rollupParams = rollupParts[0].params;
 
-    const subqueries: string[] = [
-      `SELECT key as client_ip, sub_key as geo_country, count FROM hourly_rollups WHERE ${rollupWhere}`
-    ];
-    const allParams: (string | number)[] = [...rollupParams];
+    const subqueries: string[] = rollupParts.map(
+      (p) => `SELECT key as client_ip, sub_key as geo_country, count FROM ${p.table} WHERE ${p.where}`
+    );
+    const allParams: (string | number)[] = rollupParts.flatMap((p) => p.params);
 
     for (const seg of [plan.head, plan.tail]) {
       if (!seg) continue;
@@ -158,7 +164,7 @@ export class LogClientAnalytics {
       const { results } = await this.db
         .prepare(
           `SELECT key as client_ip, NULLIF(sub_key, '') as geo_country, SUM(count) as count
-           FROM hourly_rollups WHERE ${rollupWhere}
+           FROM ${rollupParts[0].table} WHERE ${rollupWhere}
            GROUP BY key, sub_key ORDER BY count DESC LIMIT 20`
         )
         .bind(...rollupParams)

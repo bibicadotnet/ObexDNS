@@ -97,6 +97,42 @@ export function describeAnalyticsWindow(
   return { aligned: from !== since || alignedUntil !== until, tooOld: false, alignedSince: from, alignedUntil };
 }
 
+/** UTC day length in seconds. */
+const DAY_SEC = 86400;
+/** A daily segment must span at least this many whole days to be worth an extra UNION branch. */
+const DAILY_MIN_SPAN_SEC = 2 * DAY_SEC;
+/** Default: days only get compacted once they ended this long ago, so late flushes have landed (env DAILY_ROLLUP_LAG_HOURS). */
+export const DAILY_COMPACT_LAG_SEC = 3 * 3600;
+/** Metric types folded into daily_rollups (the ones with many keys per hour; `action` has two keys). */
+/** Default days folded per profile before the next profile gets its turn (env DAILY_ROLLUP_DAYS_PER_PASS). */
+export const DAILY_DAYS_PER_PASS = 2;
+export const DAILY_METRIC_TYPES = ["domain", "client", "dest", "isp"] as const;
+
+/** One table/column/range slice of a rollup window; `to` is exclusive. */
+export interface RollupSegment {
+  table: "hourly_rollups" | "daily_rollups";
+  col: "hour_timestamp" | "day_timestamp";
+  from: number;
+  to: number;
+}
+
+/**
+ * Splits the hour window [from, to) of a RollupPlan into hourly slices at the edges and one daily slice of
+ * whole UTC days in the middle, restricted to days already compacted (`dailyUntil`, exclusive).
+ * Without enough compacted days it returns the single hourly segment, i.e. the old behaviour.
+ */
+export function rollupSegments(from: number, to: number, dailyUntil: number): RollupSegment[] {
+  const hourly = (f: number, t: number): RollupSegment => ({ table: "hourly_rollups", col: "hour_timestamp", from: f, to: t });
+  const dFrom = Math.ceil(from / DAY_SEC) * DAY_SEC;
+  const dTo = Math.min(Math.floor(to / DAY_SEC) * DAY_SEC, dailyUntil);
+  if (!(dTo - dFrom >= DAILY_MIN_SPAN_SEC)) return [hourly(from, to)];
+  const segs: RollupSegment[] = [];
+  if (from < dFrom) segs.push(hourly(from, dFrom));
+  segs.push({ table: "daily_rollups", col: "day_timestamp", from: dFrom, to: dTo });
+  if (dTo < to) segs.push(hourly(dTo, to));
+  return segs;
+}
+
 /** Where a ranged analytics query reads from: rollup hours, plus raw logs for any uncovered tail. */
 export interface RollupPlan {
   /** Rollup rows with `hour_timestamp >= rollupFrom AND hour_timestamp < rollupTo`. */
@@ -209,6 +245,29 @@ export function planHitRange(
   return { from: Math.ceil(since / 60) * 60, to: until };
 }
 
+const rowRollupsState = new WeakMap<object, boolean>();
+
+/**
+ * True when the exact row-count rollups ('row' metric, migration 0074) are maintained (log flush + delete trigger) in this
+ * database. Without the delete trigger (migration 0074) those rows would be missing or stale, so counters and the device filter of the
+ * Query Logs list fall back to the raw logs. The answer is cached per database: migrations run at start-up, before
+ * any query.
+ */
+export async function rowRollupsReady(db: D1Database): Promise<boolean> {
+  const known = rowRollupsState.get(db);
+  if (known !== undefined) return known;
+  try {
+    const row = await db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_logs_row_rollup_del' LIMIT 1")
+      .first<{ ok: number }>();
+    const ready = !!row;
+    rowRollupsState.set(db, ready);
+    return ready;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Model responsible for maintaining and computing hourly rollups
  * across resolution logs, clients, destinations, and domains in a unified table.
@@ -280,6 +339,20 @@ export class LogAggregationModel {
       if (!log.profile_id) continue;
       const hourTs = Math.floor(log.timestamp / 3600) * 3600;
       const apId = log.access_point_id || '';
+
+      // 0. Exact row count of the logs table (not the same as 'action', which also counts cache hits).
+      //    Subtracted again by the delete trigger of migration 0074 when the row leaves the table.
+      if (log.action) {
+        bump({
+          profileId: log.profile_id,
+          metricType: 'row',
+          hourTimestamp: hourTs,
+          key: log.action,
+          subKey: '',
+          accessPointId: apId,
+          count: 1
+        });
+      }
 
       // 1. Action metric (for traffic summary and trend)
       if (log.action) {
@@ -400,6 +473,141 @@ export class LogAggregationModel {
       );
     }
     return statements;
+  }
+
+  /**
+   * Exclusive end (UTC midnight) of the days already folded into daily_rollups for a profile; 0 when none, or
+   * when the daily tables do not exist (older schema): readers then use hourly_rollups only.
+   */
+  async getDailyCompactedUntil(profileId: string): Promise<number> {
+    try {
+      const row = await this.db
+        .prepare("SELECT compacted_until FROM rollup_daily_state WHERE profile_id = ?")
+        .bind(profileId)
+        .first<{ compacted_until: number }>();
+      return row?.compacted_until ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Moves the daily pointer of every profile back to the UTC midnight at or before `fromSec`, so the days from
+   * there on are no longer read from daily_rollups and the cron folds them again (the fold REPLACES rows, so
+   * this is safe to repeat). Call it whenever hourly_rollups of an already compacted day may have changed
+   * (backfill, manual repair). Without the daily tables (older schema) it does nothing.
+   */
+  async invalidateDailyFrom(fromSec: number, profileId?: string): Promise<void> {
+    const day = Math.floor(fromSec / DAY_SEC) * DAY_SEC;
+    try {
+      if (profileId) {
+        await this.db
+          .prepare("UPDATE rollup_daily_state SET compacted_until = ? WHERE profile_id = ? AND compacted_until > ?")
+          .bind(day, profileId, day)
+          .run();
+      } else {
+        await this.db
+          .prepare("UPDATE rollup_daily_state SET compacted_until = ? WHERE compacted_until > ?")
+          .bind(day, day)
+          .run();
+      }
+    } catch {
+      // daily tables absent on an older schema
+    }
+  }
+
+  /**
+   * Folds closed UTC days of hourly_rollups into daily_rollups, one profile/day/metric statement at a time, off
+   * the DNS write path (called from the cleanup cron). Each statement REPLACES the day's rows with the sum of
+   * the hourly rows, so a rerun after a crash gives the same result; the pointer only moves once all metrics of
+   * the day are written.
+   *
+   * Works like log cleanup: by default (`batchLimit` 0) it runs until no closed day is left, in small statements
+   * with `yield` after each one. A positive `batchLimit` caps the (profile, day) units of one run; the rest is
+   * folded by the next runs.
+   *
+   * Profiles are served round-robin, at most DAILY_DAYS_PER_PASS days each per pass, so one profile with a long
+   * backlog does not hold back the others.
+   *
+   * @returns number of (profile, day) units completed.
+   */
+  async compactDailyRollups(
+    nowSec: number = Math.floor(Date.now() / 1000),
+    options: { batchLimit?: number; daysPerPass?: number; lagSec?: number; yield?: () => Promise<void> } = {}
+  ): Promise<number> {
+    const batchLimit = Math.max(0, Math.floor(options.batchLimit ?? 0));
+    const daysPerPass = Math.max(1, Math.floor(options.daysPerPass ?? DAILY_DAYS_PER_PASS));
+    const lagSec = Math.max(0, options.lagSec ?? DAILY_COMPACT_LAG_SEC);
+    const closedUntil = Math.floor((nowSec - lagSec) / DAY_SEC) * DAY_SEC;
+    let units = 0;
+    try {
+      const { results: profiles } = await this.db
+        .prepare("SELECT id AS profile_id FROM profiles")
+        .all<{ profile_id: string }>();
+
+      /** First day still to fold for a profile, or null when it has no hourly data to fold. */
+      const firstDay = async (profileId: string): Promise<number | null> => {
+        const pointer = await this.getDailyCompactedUntil(profileId);
+        if (pointer > 0) return pointer;
+        let earliest: number | null = null;
+        for (const metric of DAILY_METRIC_TYPES) {
+          const r = await this.db
+            .prepare("SELECT MIN(hour_timestamp) AS t FROM hourly_rollups WHERE profile_id = ? AND metric_type = ?")
+            .bind(profileId, metric)
+            .first<{ t: number | null }>();
+          if (r?.t != null && (earliest === null || r.t < earliest)) earliest = r.t;
+        }
+        return earliest === null ? null : Math.floor(earliest / DAY_SEC) * DAY_SEC;
+      };
+
+      const cursor = new Map<string, number>();
+      let active = (profiles ?? []).map((p) => p.profile_id);
+      while (active.length > 0) {
+        const stillBehind: string[] = [];
+        for (const profileId of active) {
+          let day = cursor.get(profileId);
+          if (day === undefined) {
+            const first = await firstDay(profileId);
+            if (first === null) continue;
+            day = first;
+          }
+          let done = 0;
+          while (day < closedUntil && done < daysPerPass) {
+            if (batchLimit > 0 && units >= batchLimit) return units;
+            for (const metric of DAILY_METRIC_TYPES) {
+              await this.db
+                .prepare(
+                  `INSERT INTO daily_rollups (profile_id, metric_type, day_timestamp, key, sub_key, access_point_id, count)
+                   SELECT profile_id, metric_type, ?, key, sub_key, access_point_id, SUM(count)
+                   FROM hourly_rollups
+                   WHERE profile_id = ? AND metric_type = ? AND hour_timestamp >= ? AND hour_timestamp < ?
+                   GROUP BY key, sub_key, access_point_id
+                   ON CONFLICT (profile_id, metric_type, day_timestamp, key, sub_key, access_point_id)
+                   DO UPDATE SET count = excluded.count`
+                )
+                .bind(day, profileId, metric, day, day + DAY_SEC)
+                .run();
+              if (options.yield) await options.yield();
+            }
+            day += DAY_SEC;
+            await this.db
+              .prepare(
+                "INSERT INTO rollup_daily_state (profile_id, compacted_until) VALUES (?, ?) ON CONFLICT (profile_id) DO UPDATE SET compacted_until = excluded.compacted_until"
+              )
+              .bind(profileId, day)
+              .run();
+            units++;
+            done++;
+          }
+          cursor.set(profileId, day);
+          if (day < closedUntil) stillBehind.push(profileId);
+        }
+        active = stillBehind;
+      }
+    } catch (e: any) {
+      console.error("[LogAggregationModel] compactDailyRollups failed:", e.message || e);
+    }
+    return units;
   }
 
   /**
@@ -612,6 +820,9 @@ export class LogAggregationModel {
       }
 
       await systemSettings.set("last_hourly_rollup_timestamp", String(effectiveUntil));
+      // This bridge ADDS to hourly rows of [effectiveSince, effectiveUntil): days already folded into
+      // daily_rollups that it touched must be folded again.
+      if (totalAggregatedRows > 0) await this.invalidateDailyFrom(effectiveSince);
       return totalAggregatedRows;
     } catch (e: any) {
       console.error("[LogAggregationModel] aggregateHourlyRollups failed:", e.message || e);

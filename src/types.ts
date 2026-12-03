@@ -127,6 +127,9 @@ export interface Env {
   AUTH_CACHE_TTL_SEC?: string | number;
   LOG_CLEANUP_CHUNK_SIZE?: string | number;
   LOG_CLEANUP_YIELD_SLEEP_MS?: string | number;
+  DAILY_ROLLUP_BATCH_LIMIT?: string | number;
+  DAILY_ROLLUP_DAYS_PER_PASS?: string | number;
+  DAILY_ROLLUP_LAG_HOURS?: string | number;
   CACHE_HIT_FLUSH_CHUNK_SIZE?: string | number;
   LOG_QUEUE_MAX_ROWS?: string | number;
   LOG_CLEANUP_BATCH_LIMIT?: string | number;

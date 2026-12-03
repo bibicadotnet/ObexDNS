@@ -64,6 +64,11 @@ export function splitSqlStatements(sql: string): string[] {
 
     if (char === ';') {
       const trimmed = current.trim();
+      // A trigger body (BEGIN ... END) holds its own semicolons: the statement only ends at `END;`.
+      if (/^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/i.test(trimmed) && !/\bEND$/i.test(trimmed)) {
+        current += char;
+        continue;
+      }
       if (trimmed) {
         statements.push(trimmed);
       }

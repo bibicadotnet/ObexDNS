@@ -574,7 +574,7 @@
     "tableType": "Loại",
     "tableStatus": "Trạng thái",
     "tableReason": "Lý do",
-    "loadedAll": "Đã tải toàn bộ {{count}} bản ghi",
+    "loadedAll": "Đã hết dữ liệu ({{count}} bản ghi)",
     "realtimeLoadMoreTip": "Tắt chế độ “Thời gian thực” để tải thêm",
     "filterAccessPoint": "Điểm truy cập",
     "allAccessPoint": "Tất cả điểm truy cập",

@@ -152,6 +152,8 @@ export class LogRetentionModel {
           : Math.max(1, Math.floor(effectiveBatchLimit / profileList.length));
 
         const rollupStatements: D1PreparedStatement[] = [];
+        // Daily rollups follow the same retention threshold as the hourly ones (run separately, see below).
+        const dailyRollupStatements: D1PreparedStatement[] = [];
         const logDeleteStatements: D1PreparedStatement[] = [];
         const logDeleteTargets: { id: string; threshold: number }[] = [];
 
@@ -186,7 +188,7 @@ export class LogRetentionModel {
           // shorter life of their own (HIT_RETENTION_SEC), but never outlive the profile's retention.
           // Analytics aligns any window edge older than that to whole hours (see planRollupQuery).
           const hitThreshold = Math.max(threshold, hitRetentionCutoff());
-          const METRIC_TYPES = ['action', 'client', 'dest', 'domain', 'isp'] as const;
+          const METRIC_TYPES = ['action', 'client', 'dest', 'domain', 'isp', 'row'] as const;
           const HIT_METRIC_TYPES = ['hit_action', 'hit_client', 'hit_dest', 'hit_domain', 'hit_isp'] as const;
           for (const [metrics, cutoff] of [[METRIC_TYPES, threshold], [HIT_METRIC_TYPES, hitThreshold]] as const) {
             for (const metric of metrics) {
@@ -197,6 +199,10 @@ export class LogRetentionModel {
               );
             }
           }
+
+          dailyRollupStatements.push(
+            this.db.prepare("DELETE FROM daily_rollups WHERE profile_id = ? AND day_timestamp < ?").bind(profile.id, threshold)
+          );
 
           // Delete bounded number of rows per profile per hourly cron run if budget remains
           if (canDeleteLogs && (isUnmetered || effectiveBatchLimit > 0)) {
@@ -214,6 +220,15 @@ export class LogRetentionModel {
             const chunk = rollupStatements.slice(i, i + CHUNK_SIZE);
             await this.db.batch(chunk);
           }
+        }
+
+        // Daily layer: a failure here (e.g. table missing on an older schema) must not stop log retention.
+        try {
+          for (let i = 0; i < dailyRollupStatements.length; i += CHUNK_SIZE) {
+            await this.db.batch(dailyRollupStatements.slice(i, i + CHUNK_SIZE));
+          }
+        } catch (e: any) {
+          console.warn("[LogRetentionModel] daily_rollups retention skipped:", e?.message || e);
         }
 
         // Execute log deletions in chunks and track affected rows
@@ -348,6 +363,19 @@ export class LogRetentionModel {
         try {
           await this.db.prepare("DELETE FROM logs WHERE profile_id NOT IN (SELECT id FROM profiles)").run();
         } catch {}
+      }
+
+      try {
+        // rollup_daily_state has one row per compacted profile: a cheap registry of profiles with daily rows.
+        const orphanDaily = await this.db
+          .prepare("SELECT profile_id AS pid FROM rollup_daily_state WHERE profile_id NOT IN (SELECT id FROM profiles)")
+          .all<{ pid: string }>();
+        for (const row of orphanDaily?.results ?? []) {
+          await this.db.prepare("DELETE FROM daily_rollups WHERE profile_id = ?").bind(row.pid).run();
+          await this.db.prepare("DELETE FROM rollup_daily_state WHERE profile_id = ?").bind(row.pid).run();
+        }
+      } catch {
+        // daily tables absent on an older schema
       }
 
       try {

@@ -1,6 +1,7 @@
 import { ScheduledEvent } from '@cloudflare/workers-types';
 import { Env, ExecutionContext } from './types';
 import { LogModel } from './models/log';
+import { DAILY_DAYS_PER_PASS, DAILY_COMPACT_LAG_SEC } from './models/log/aggregation';
 import { UserModel } from './models/user';
 import { ProfileModel } from './models/profile';
 import { syncNextListForProfile, syncAllSystemLists } from './utils/sync';
@@ -138,6 +139,23 @@ export async function handleScheduled(
         );
       } catch (e) {
         console.error("[Cron] Global log cleanup failed:", e);
+      }
+
+      // Fold closed UTC days of hourly_rollups into daily_rollups (long Analytics ranges read those). Runs here,
+      // never on the DNS write path, in short statements with a yield in between. Same pattern as log cleanup:
+      // DAILY_ROLLUP_BATCH_LIMIT=0 (Serverfull default) folds the whole backlog; without a value (Workers) it is capped.
+      try {
+        const logModel = new LogModel(env.DB, env);
+        const yieldMs = envNumber(env.LOG_CLEANUP_YIELD_SLEEP_MS, 10, { min: 0 });
+        const units = await logModel.aggregation.compactDailyRollups(now, {
+          batchLimit: envNumber(env.DAILY_ROLLUP_BATCH_LIMIT, 100),
+          daysPerPass: Math.floor(envNumber(env.DAILY_ROLLUP_DAYS_PER_PASS, DAILY_DAYS_PER_PASS, { min: 1 })),
+          lagSec: envNumber(env.DAILY_ROLLUP_LAG_HOURS, DAILY_COMPACT_LAG_SEC / 3600, { min: 1 }) * 3600,
+          yield: () => new Promise<void>((r) => setTimeout(r, yieldMs))
+        });
+        if (units > 0) console.log(`[Cron] Daily rollups: compacted ${units} profile-day(s).`);
+      } catch (e) {
+        console.error("[Cron] Daily rollup compaction failed:", e);
       }
 
       try {

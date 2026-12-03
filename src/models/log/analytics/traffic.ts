@@ -1,5 +1,5 @@
 import { D1Database } from "@cloudflare/workers-types";
-import { LogAggregationModel, planRollupQuery, planHitRange } from "../aggregation";
+import { LogAggregationModel, planRollupQuery, planHitRange, rowRollupsReady } from "../aggregation";
 import { destCountryCodeExpr, destIspExpr } from "../geoSql";
 import { ActionCountResult, TimeSeriesTrendPoint } from "./types";
 
@@ -49,8 +49,12 @@ export class LogTrafficAnalytics {
     status?: string,
     exact?: boolean
   ): Promise<ActionCountResult[]> {
-    // Granular filters (and the Query Logs page, via `exact`) can only be answered from raw logs.
+    // Granular filters (and the Query Logs page, via `exact`) count real log rows. Without a text / country / ISP
+    // filter they come from the exact per-hour row counts (migration 0074) instead of walking every row of the window.
     if (exact || search || destCountry || isp || status || !this.aggregation) {
+      if (this.aggregation && !search && !destCountry && !isp && (await rowRollupsReady(this.db))) {
+        return this.rowSummary(profileId, since, until, accessPointId, status);
+      }
       return this.rawSummary(profileId, since, until, { search, accessPointId, destCountry, isp, status });
     }
 
@@ -135,6 +139,66 @@ export class LogTrafficAnalytics {
         `SELECT action, SUM(count) as count FROM (${subqueries.join(" UNION ALL ")}) GROUP BY action`
       )
       .bind(...allParams)
+      .all<ActionCountResult>();
+    return results;
+  }
+
+  /**
+   * Same numbers as `rawSummary` (log rows only, no cache hits) for a window filtered by device and / or action:
+   * whole hours come from the 'row' rollups (one row per hour, action and device, kept exact by triggers on `logs`),
+   * the partial hours at both ends from the log rows themselves.
+   */
+  private async rowSummary(
+    profileId: string,
+    since: number,
+    until: number,
+    accessPointId?: string,
+    status?: string
+  ): Promise<ActionCountResult[]> {
+    const hourFrom = Math.ceil(since / 3600) * 3600;
+    // `until` is inclusive: an hour is whole when its last second is <= until.
+    const hourTo = Math.floor((until + 1) / 3600) * 3600;
+    if (hourTo <= hourFrom) return this.rawSummary(profileId, since, until, { accessPointId, status });
+
+    const parts: string[] = [];
+    const params: (string | number)[] = [];
+
+    let rollupSql =
+      "SELECT key AS action, SUM(count) AS count FROM hourly_rollups WHERE profile_id = ? AND metric_type = 'row' AND hour_timestamp >= ? AND hour_timestamp < ?";
+    params.push(profileId, hourFrom, hourTo);
+    if (accessPointId) {
+      rollupSql += " AND access_point_id = ?";
+      params.push(accessPointId);
+    }
+    if (status) {
+      rollupSql += " AND key = ?";
+      params.push(status);
+    }
+    parts.push(`${rollupSql} GROUP BY key`);
+
+    for (const [from, to] of [
+      [since, hourFrom - 1],
+      [hourTo, until]
+    ]) {
+      if (from > to) continue;
+      let edgeSql =
+        "SELECT action, COUNT(*) AS count FROM logs WHERE profile_id = ? AND timestamp >= ? AND timestamp <= ?";
+      params.push(profileId, from, to);
+      if (accessPointId) {
+        edgeSql += " AND access_point_id = ?";
+        params.push(accessPointId);
+      }
+      if (status) {
+        edgeSql += " AND action = ?";
+        params.push(status);
+      }
+      parts.push(`${edgeSql} GROUP BY action`);
+    }
+
+    // Deleted rows leave zero-count rollup rows behind: an action without any row must not be listed.
+    const { results } = await this.db
+      .prepare(`SELECT action, SUM(count) AS count FROM (${parts.join(" UNION ALL ")}) GROUP BY action HAVING SUM(count) > 0`)
+      .bind(...params)
       .all<ActionCountResult>();
     return results;
   }

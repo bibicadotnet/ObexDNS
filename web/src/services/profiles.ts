@@ -311,6 +311,29 @@ export async function getProfileLogs(profileId: string, queryParams: string, opt
   return res.json();
 }
 
+export interface LogsScanPage {
+  rows: LogEntry[];
+  /** Where the windowed scan stopped: pass back as before / before_id to continue. */
+  cursor?: number;
+  cursorId?: number;
+  /** True when the whole requested range has been scanned. */
+  complete: boolean;
+}
+
+/** One windowed scan step (`window` in the query): rows plus the cursor headers. */
+export async function getProfileLogsPage(profileId: string, queryParams: string, options?: { signal?: AbortSignal }): Promise<LogsScanPage> {
+  const query = queryParams.startsWith("?") ? queryParams.slice(1) : queryParams;
+  const res = await profileFetch(`/api/profiles/${profileId}/logs?${query}`, { signal: options?.signal });
+  if (res.status === 429) throw refreshCooldownFrom(res);
+  if (!res.ok) throw new Error("Failed to fetch logs");
+  const rows = (await res.json()) as LogEntry[];
+  const num = (h: string) => {
+    const v = res.headers.get(h);
+    return v === null || v === "" ? undefined : Number(v);
+  };
+  return { rows, cursor: num("X-Logs-Cursor"), cursorId: num("X-Logs-Cursor-Id"), complete: res.headers.get("X-Logs-Complete") === "1" };
+}
+
 export async function exportProfileLogs(profileId: string, queryParams: string): Promise<any[]> {
   const query = queryParams.startsWith("?") ? queryParams.slice(1) : queryParams;
   const res = await profileFetch(`/api/profiles/${profileId}/logs/export?${query}`);

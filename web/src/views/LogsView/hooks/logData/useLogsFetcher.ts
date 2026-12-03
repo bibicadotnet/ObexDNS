@@ -13,6 +13,8 @@ import type { LogStats } from "./utils/stats";
 
 export const PAGE_SIZE = 50;
 export const PAGE_SIZE_IN_REALTIME = 25;
+/** Filtered lists are scanned window by window (seconds), newest first: 5, 10, 15, 30 min, then 1 h per step. */
+export const SCAN_WINDOWS_SEC = [300, 600, 900, 1800, 3600];
 
 export interface UseLogsFetcherParams {
   profileId: string;
@@ -72,6 +74,8 @@ export function useLogsFetcher({
     logsRef.current = logs;
   }, [logs]);
 
+  /** Where the windowed scan of a filtered list stopped (null: not scanning / finished). */
+  const scanRef = useRef<{ before: number; beforeId?: number; step: number } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const isFetchingRef = useRef<boolean>(false);
 
@@ -111,23 +115,89 @@ export function useLogsFetcher({
         const lastTimestamp = lastRow?.timestamp;
         const lastId = lastRow?.id;
 
-        const serverResult = await fetchServerLogs({
+        // Only the filters that have to read the rows (search, destination country, ISP) are scanned window by window.
+        // Status and Access Point are answered in one fast query (partial index / hourly rollups), as before.
+        const needsScan = !!(destCountryFilter || ispFilter || searchQuery);
+        const windowed = needsScan && !realtimeRefresh;
+        const common = {
           profileId,
           currentRange,
           customRange,
           since,
           until,
-          limit,
-          isInitial,
           statusFilter,
           accessPointIdFilter,
           destCountryFilter,
           ispFilter,
           searchQuery,
+          signal: controller.signal
+        };
+
+        if (windowed) {
+          // Filtered list: one short window per request, each answer shown as soon as it arrives, until a page of
+          // PAGE_SIZE rows is full or the range is exhausted. The next page continues from the cursor on scroll.
+          if (!isInitial && !scanRef.current) return;
+          let cursor = isInitial ? undefined : scanRef.current!;
+          let step = cursor?.step ?? 0;
+          let collected = 0;
+          let complete = false;
+          let first = isInitial;
+          let applied = !isInitial;
+          while (collected < limit && !complete) {
+            const res = await fetchServerLogs({
+              ...common,
+              limit: limit - collected,
+              isInitial: first,
+              windowSec: SCAN_WINDOWS_SEC[Math.min(step, SCAN_WINDOWS_SEC.length - 1)],
+              scanCursor: cursor ? { before: cursor.before, beforeId: cursor.beforeId } : undefined,
+              fresh: manualRefresh
+            });
+            if (controller.signal.aborted) return;
+            if (first) {
+              if (isAutoRefresh) {
+                setPrevLatestTimestamp(logsRef.current.length > 0 ? logsRef.current[0].timestamp : null);
+              } else {
+                setPrevLatestTimestamp(null);
+              }
+              void res.statsPromise.then((st) => {
+                if (st && !controller.signal.aborted) setStats(st);
+              });
+              first = false;
+            }
+            step++;
+            const scan = res.scan!;
+            complete = scan.complete || scan.cursor === undefined;
+            if (scan.cursor !== undefined) cursor = { before: scan.cursor, beforeId: scan.cursorId, step };
+            if (res.logs.length > 0) {
+              const rows = res.logs;
+              if (!applied) {
+                setLogs(rows);
+                applied = true;
+                setLoading(false);
+                setLoadingMore(true); // the scan goes on: keep the spinner under the list
+              } else {
+                setLogs((prev) => [...prev, ...rows]);
+              }
+              collected += rows.length;
+              prefetchDomainIcons(rows);
+            } else if (complete && !applied) {
+              setLogs([]);
+              applied = true;
+            }
+          }
+          scanRef.current = complete || !cursor ? null : { before: cursor.before, beforeId: cursor.beforeId, step };
+          setHasMore(!complete);
+          return;
+        }
+
+        scanRef.current = null;
+        const serverResult = await fetchServerLogs({
+          ...common,
+          limit,
+          isInitial,
           lastTimestamp,
           lastId,
-          fresh: manualRefresh,
-          signal: controller.signal
+          fresh: manualRefresh
         });
 
         if (controller.signal.aborted) return;
