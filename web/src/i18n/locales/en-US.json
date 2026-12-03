@@ -545,7 +545,11 @@
     "anycastGlobalEdge": "Anycast / Global Edge",
     "showAllDestinations": "Show all ({{count}})",
     "showLess": "Show less",
-    "share": "Share"
+    "share": "Share",
+    "destinationHint": "Countries where your DNS queries were resolved to. Click a row to see its ISPs.",
+    "destinationSummary": "{{countries}} countries · {{total}} queries",
+    "anycastHint": "Shared addresses (CDN), not tied to one country",
+    "topIspsIn": "Top ISPs in {{country}}"
   },
   "logs": {
     "title": "Query Logs",

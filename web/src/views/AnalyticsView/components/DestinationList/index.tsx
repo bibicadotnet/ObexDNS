@@ -1,9 +1,8 @@
-import React, { useState, useMemo, useCallback, useEffect } from "react";
-import { Button, HTMLTable, Tag } from "@blueprintjs/core";
+import React, { useState, useMemo, useCallback } from "react";
+import { Button } from "@blueprintjs/core";
 import { ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { useContainerWidth } from "../../../../hooks/useContainerWidth";
 import { fetchDestinationIsps, type IspStat } from "./utils/fetchIsps";
 import { formatCountryName } from "../../../../utils/formatCountryName";
 import { getFlagEmoji } from "../../../../utils/getFlagEmoji";
@@ -30,14 +29,24 @@ interface RankedItem {
 }
 
 const ANYCAST = "ANYCAST";
-// Short lists are shown whole; only long ones collapse to the top rows.
-// Below this container width the table switches to cards (same pattern as the other tables in the app).
-const TABLE_MIN_WIDTH = 520;
+// A short list is shown whole; only a long one collapses to its top rows.
 const COLLAPSE_ABOVE = 10;
-const COLLAPSED_COUNT = 10;
+const COLLAPSED_COUNT = 8;
+const MAX_ISPS = 10;
 
-/** Ranked list of traffic destinations; Anycast / Global Edge is one more row of the same ranking. */
-export const DestinationList: React.FC<DestinationListProps> = ({
+/** 0.04 -> "<0.1%", 12.34 -> "12.3%". */
+const formatShare = (share: number) => (share > 0 && share < 0.1 ? "<0.1%" : `${share.toFixed(1)}%`);
+
+/** Bar length is the real share, so the bar and the % next to it always agree. A sliver stays visible. */
+const barWidth = (share: number) => `${Math.max(1.5, Math.min(100, share))}%`;
+
+/**
+ * Where DNS traffic ends up, by country.
+ * - One row per country, biggest first: flag + name, count and share on one line, a bar underneath.
+ * - Click a row to see the ISPs behind it.
+ * - Anycast is one more row of the same ranking (its explanation is only a hover tooltip).
+ */
+const DestinationListInner: React.FC<DestinationListProps> = ({
   destinations,
   profileId,
   range,
@@ -45,20 +54,12 @@ export const DestinationList: React.FC<DestinationListProps> = ({
   accessPointId,
 }) => {
   const { t, i18n } = useTranslation();
-  const [containerRef, containerWidth] = useContainerWidth();
-  const showCards = containerWidth > 0 && containerWidth < TABLE_MIN_WIDTH;
   const [showAll, setShowAll] = useState(false);
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
   const [loadingCode, setLoadingCode] = useState<string | null>(null);
   const [ispCache, setIspCache] = useState<Record<string, IspStat[]>>({});
 
-  // Filters changed: cached ISPs and the open row no longer match.
-  useEffect(() => {
-    setIspCache({});
-    setSelectedCode(null);
-  }, [profileId, range, customRange, accessPointId]);
-
-  const { items, total } = useMemo(() => {
+  const { items, countryCount, total } = useMemo(() => {
     const byCode = new Map<string, { name: string; count: number }>();
     let anycastCount = 0;
     for (const d of destinations) {
@@ -82,10 +83,16 @@ export const DestinationList: React.FC<DestinationListProps> = ({
     byCode.forEach((v) => (countrySum += v.count));
     const totalCount = countrySum + anycastCount;
     const share = (n: number) => (totalCount > 0 ? (n / totalCount) * 100 : 0);
-    const ranked: RankedItem[] = Array.from(byCode, ([code, v]) => ({ code, name: v.name, count: v.count, share: share(v.count) }));
+    const ranked: RankedItem[] = Array.from(byCode, ([code, v]) => ({
+      code,
+      name: v.name,
+      count: v.count,
+      share: share(v.count),
+    }));
+    const countryTotal = ranked.length;
     if (anycastCount > 0) ranked.push({ code: ANYCAST, name: "Anycast", count: anycastCount, share: share(anycastCount) });
     ranked.sort((a, b) => b.count - a.count);
-    return { items: ranked, total: totalCount };
+    return { items: ranked, countryCount: countryTotal, total: totalCount };
   }, [destinations]);
 
   const toggle = useCallback(
@@ -108,172 +115,119 @@ export const DestinationList: React.FC<DestinationListProps> = ({
   );
 
   if (total === 0) {
-    return <div className="text-xs text-gray-400 italic py-4 text-center">{t("analytics.noData", "No data")}</div>;
+    return <div className="text-sm text-gray-400 italic py-8 text-center">{t("analytics.noData", "No data")}</div>;
   }
 
+  const numberFmt = (n: number) => n.toLocaleString(i18n.language);
   const collapsible = items.length > COLLAPSE_ABOVE;
   const visible = showAll || !collapsible ? items : items.slice(0, COLLAPSED_COUNT);
-  const topShare = items[0]?.share || 1;
 
   const labelOf = (item: RankedItem) =>
     item.code === ANYCAST
       ? t("analytics.anycastGlobalEdge", "Anycast / Global Edge")
       : formatCountryName(item.code, i18n.language) || item.name || item.code;
 
-  // Bars are scaled to the largest destination so small shares stay readable.
-  const barWidth = (item: RankedItem) => Math.max(2, Math.min(100, (item.share / topShare) * 100));
-
-  /** Sub-list of a destination: its own bordered, zebra-striped mini list so it reads as a child of the row above. */
-  const renderIsps = (item: RankedItem) => {
-    const isps = ispCache[item.code] || [];
+  /** ISPs of one country: name, a bar relative to that country's queries, and the count. */
+  const renderIsps = (item: RankedItem, label: string) => {
+    const isps = (ispCache[item.code] || []).slice(0, MAX_ISPS);
+    const loading = loadingCode === item.code && isps.length === 0;
     return (
-      <div>
-        <div className="text-[11px] font-semibold uppercase opacity-60 mb-1.5">{t("analytics.topIsps", "Top ISPs")}</div>
-        {loadingCode === item.code && isps.length === 0 ? (
-          <div className="text-xs text-gray-400 italic">{t("analytics.loading", "Loading...")}</div>
+      <div id={`dest-isps-${item.code}`} className="ml-13 mr-10 pb-3 pt-1">
+        <div className="text-xs font-semibold text-gray-500 mb-2">
+          {t("analytics.topIspsIn", "Top ISPs in {{country}}", { country: label })}
+        </div>
+        {loading ? (
+          <div className="text-xs text-gray-400 italic py-1">{t("analytics.loading", "Loading...")}</div>
         ) : isps.length > 0 ? (
-          <ul className="rounded-lg border border-gray-200 overflow-hidden bg-white">
-            {isps.slice(0, 10).map((isp, i) => (
-              <li
-                key={isp.name}
-                className={`flex items-center gap-3 px-3 py-2 text-xs ${i % 2 === 0 ? "bg-gray-50" : "bg-white"} ${
-                  i > 0 ? "border-t border-gray-100" : ""
-                }`}
-              >
-                <span className="w-4 shrink-0 font-mono opacity-30">{i + 1}</span>
-                <span className="flex-1 min-w-0 truncate text-gray-700" title={isp.name}>{isp.name}</span>
-                <span className="shrink-0 font-mono text-[11px] text-gray-500">{isp.count.toLocaleString()}</span>
-              </li>
-            ))}
+          <ul className="space-y-2.5">
+            {isps.map((isp) => {
+              const ispShare = item.count > 0 ? (isp.count / item.count) * 100 : 0;
+              return (
+                <li key={isp.name} className="min-w-0">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="min-w-0 truncate text-xs text-gray-800" title={isp.name}>
+                      {isp.name}
+                    </span>
+                    <span className="shrink-0 text-xs tabular-nums">
+                      <span className="inline-block w-12 text-right text-gray-400">{formatShare(ispShare)}</span>
+                      <span className="inline-block min-w-14 text-right font-semibold text-gray-700">{numberFmt(isp.count)}</span>
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1 rounded-full bg-gray-100 overflow-hidden">
+                    <div className="h-full rounded-full bg-blue-300" style={{ width: barWidth(ispShare) }} />
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         ) : (
-          <div className="text-xs text-gray-400 italic">{t("analytics.noData", "No data")}</div>
+          <div className="text-xs text-gray-400 italic py-1">{t("analytics.noData", "No data")}</div>
         )}
       </div>
     );
   };
 
-  const keyActivate = (code: string) => (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      void toggle(code);
-    }
-  };
-
-  const renderRow = (item: RankedItem, index: number) => {
-    const isAnycast = item.code === ANYCAST;
-    const open = selectedCode === item.code;
-    const label = labelOf(item);
-    // Own zebra (gray, white, ...) instead of the global striped rule: the ISP row below must not shift it.
-    const zebra = open ? "bg-blue-50/60" : index % 2 === 0 ? "bg-gray-50" : "bg-white";
-    return (
-      <React.Fragment key={item.code}>
-        <tr
-          role="button"
-          tabIndex={0}
-          aria-expanded={open}
-          onClick={() => void toggle(item.code)}
-          onKeyDown={keyActivate(item.code)}
-          className={`cursor-pointer ${zebra}`}
-        >
-          <td className="align-middle w-8 opacity-30 font-mono text-xs">{index + 1}</td>
-          <td className="align-middle whitespace-nowrap">
-            <span className="flex items-center gap-1.5">
-              <Tag minimal>{isAnycast ? "🌐" : getFlagEmoji(item.code)}</Tag>
-              <span className="text-xs font-medium text-gray-800">{label}</span>
-            </span>
-          </td>
-          <td className="align-middle w-full">
-            <span className="flex items-center gap-2">
-              <span className="block flex-1 min-w-16 h-1.5 bg-gray-200/70 rounded-full overflow-hidden">
-                <span
-                  className={`block h-full rounded-full ${isAnycast ? "bg-sky-500" : "bg-blue-500"}`}
-                  style={{ width: `${barWidth(item)}%` }}
-                />
-              </span>
-              <span className="w-11 shrink-0 text-right font-mono text-[11px] text-gray-500">{item.share.toFixed(1)}%</span>
-            </span>
-          </td>
-          <td className="align-middle">
-            <span className="flex items-center justify-end gap-1.5 whitespace-nowrap">
-              <Tag minimal className="font-bold">{item.count.toLocaleString()}</Tag>
-              <ChevronDown size={13} className={`shrink-0 opacity-40 transition-transform ${open ? "rotate-180" : ""}`} />
-            </span>
-          </td>
-        </tr>
-        {open && (
-          <tr className="bg-white">
-            <td colSpan={4} className="pt-1! pb-3!">
-              {/* Indented past the rank column with a connector line: clearly a child of the row above. */}
-              <div className="ml-8 pl-4 border-l-2 border-blue-300">{renderIsps(item)}</div>
-            </td>
-          </tr>
-        )}
-      </React.Fragment>
-    );
-  };
-
-  const renderCard = (item: RankedItem, index: number) => {
+  const renderRow = (item: RankedItem) => {
     const isAnycast = item.code === ANYCAST;
     const open = selectedCode === item.code;
     const label = labelOf(item);
     return (
-      <div key={item.code} className="rounded-xl border border-gray-200 bg-white shadow-xs overflow-hidden">
-        <div
-          role="button"
-          tabIndex={0}
+      <li key={item.code} className={`rounded-lg transition-colors ${open ? "bg-blue-50/60" : ""}`}>
+        <button
+          type="button"
           aria-expanded={open}
+          aria-controls={open ? `dest-isps-${item.code}` : undefined}
           onClick={() => void toggle(item.code)}
-          onKeyDown={keyActivate(item.code)}
-          className={`p-3 space-y-2 cursor-pointer ${open ? "bg-blue-50/60" : ""}`}
+          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left cursor-pointer border-0 transition-colors focus-visible:outline-2 focus-visible:outline-blue-400 ${
+            open ? "bg-transparent" : "bg-transparent hover:bg-gray-50"
+          }`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 min-w-0">
-              <span className="w-5 shrink-0 font-mono text-xs opacity-30">{index + 1}</span>
-              <Tag minimal className="shrink-0">{isAnycast ? "🌐" : getFlagEmoji(item.code)}</Tag>
-              <span className="text-xs font-medium text-gray-800 truncate" title={label}>{label}</span>
-            </span>
-            <span className="flex items-center gap-1.5 shrink-0">
-              <Tag minimal className="font-bold">{item.count.toLocaleString()}</Tag>
-              <ChevronDown size={13} className={`opacity-40 transition-transform ${open ? "rotate-180" : ""}`} />
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="block flex-1 min-w-0 h-1.5 bg-gray-200/70 rounded-full overflow-hidden">
+          <span className="w-7 shrink-0 text-center text-xl leading-none" aria-hidden="true">
+            {isAnycast ? "🌐" : getFlagEmoji(item.code)}
+          </span>
+          <span className="flex-1 min-w-0">
+            <span className="flex items-baseline justify-between gap-3">
               <span
-                className={`block h-full rounded-full ${isAnycast ? "bg-sky-500" : "bg-blue-500"}`}
-                style={{ width: `${barWidth(item)}%` }}
+                className="min-w-0 break-words text-sm font-medium text-gray-900"
+                title={isAnycast ? t("analytics.anycastHint", "Shared addresses (CDN), not tied to one country") : label}
+              >
+                {label}
+              </span>
+              <span className="shrink-0 text-sm tabular-nums">
+                <span className="inline-block w-14 text-right text-xs text-gray-500">{formatShare(item.share)}</span>
+                <span className="inline-block min-w-16 text-right font-semibold text-gray-900">{numberFmt(item.count)}</span>
+              </span>
+            </span>
+            <span className="mt-1.5 block h-2 rounded-full bg-gray-100 overflow-hidden">
+              <span
+                className={`block h-full rounded-full ${isAnycast ? "bg-gray-400" : "bg-blue-500"}`}
+                style={{ width: barWidth(item.share) }}
               />
             </span>
-            <span className="w-11 shrink-0 text-right font-mono text-[11px] text-gray-500">{item.share.toFixed(1)}%</span>
-          </div>
-        </div>
-        {open && (
-          <div className="px-3 py-3 border-t border-gray-100">
-            <div className="pl-3 border-l-2 border-blue-300">{renderIsps(item)}</div>
-          </div>
-        )}
-      </div>
+          </span>
+          <ChevronDown
+            size={16}
+            aria-hidden="true"
+            className={`shrink-0 text-gray-400 transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+        {open && renderIsps(item, label)}
+      </li>
     );
   };
 
   return (
-    <div ref={containerRef} className="w-full min-w-0">
-      {showCards ? (
-        <div className="flex flex-col gap-3 mt-2">{visible.map(renderCard)}</div>
-      ) : (
-        <HTMLTable interactive className="w-full mt-2">
-          <thead>
-            <tr>
-              <th className="w-8" />
-              <th className="text-xs uppercase opacity-60">{t("analytics.location", "Location")}</th>
-              <th className="text-xs uppercase opacity-60">{t("analytics.share", "Share")}</th>
-              <th className="text-xs uppercase opacity-60"><span className="flex justify-end">{t("analytics.queries", "Queries")}</span></th>
-            </tr>
-          </thead>
-          <tbody>{visible.map(renderRow)}</tbody>
-        </HTMLTable>
-      )}
+    <div className="w-full min-w-0 p-2 sm:p-3">
+      {/* What this is, how to read it, and the totals: no need to guess. */}
+      <p className="m-0 px-3 text-xs text-gray-500">{t("analytics.destinationHint", "Countries where your DNS queries were resolved to. Click a row to see its ISPs.")}</p>
+      <div className="mt-1 mb-2 px-3 text-xs text-gray-500">
+        {t("analytics.destinationSummary", "{{countries}} countries · {{total}} queries", {
+          countries: numberFmt(countryCount),
+          total: numberFmt(total),
+        })}
+      </div>
+
+      <ul className="list-none m-0 p-0 space-y-0.5">{visible.map(renderRow)}</ul>
 
       {collapsible && (
         <Button
@@ -289,6 +243,14 @@ export const DestinationList: React.FC<DestinationListProps> = ({
             : t("analytics.showAllDestinations", "Show all ({{count}})", { count: items.length })}
         </Button>
       )}
+
     </div>
   );
+};
+
+/** Filters changed: the open row and the cached ISPs no longer match, so start over with fresh state. */
+export const DestinationList: React.FC<DestinationListProps> = (props) => {
+  const { profileId, range, customRange, accessPointId } = props;
+  const resetKey = [profileId, range, customRange.start, customRange.end, accessPointId ?? ""].join("|");
+  return <DestinationListInner key={resetKey} {...props} />;
 };

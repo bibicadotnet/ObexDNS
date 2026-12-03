@@ -545,7 +545,11 @@
     "anycastGlobalEdge": "Anycast / Mạng biên toàn cầu",
     "showAllDestinations": "Xem tất cả ({{count}})",
     "showLess": "Thu gọn",
-    "share": "Tỷ lệ"
+    "share": "Tỷ lệ",
+    "destinationHint": "Các truy vấn DNS của bạn được phân giải tới máy chủ ở những quốc gia nào. Bấm vào một dòng để xem nhà mạng.",
+    "destinationSummary": "{{countries}} quốc gia · {{total}} truy vấn",
+    "anycastHint": "Địa chỉ dùng chung (CDN), không thuộc một quốc gia",
+    "topIspsIn": "Nhà mạng chính tại {{country}}"
   },
   "logs": {
     "title": "Nhật ký truy vấn",
