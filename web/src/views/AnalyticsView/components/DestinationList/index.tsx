@@ -59,7 +59,7 @@ const DestinationListInner: React.FC<DestinationListProps> = ({
   const [loadingCode, setLoadingCode] = useState<string | null>(null);
   const [ispCache, setIspCache] = useState<Record<string, IspStat[]>>({});
 
-  const { items, countryCount, total } = useMemo(() => {
+  const { items, total } = useMemo(() => {
     const byCode = new Map<string, { name: string; count: number }>();
     let anycastCount = 0;
     for (const d of destinations) {
@@ -89,10 +89,9 @@ const DestinationListInner: React.FC<DestinationListProps> = ({
       count: v.count,
       share: share(v.count),
     }));
-    const countryTotal = ranked.length;
     if (anycastCount > 0) ranked.push({ code: ANYCAST, name: "Anycast", count: anycastCount, share: share(anycastCount) });
     ranked.sort((a, b) => b.count - a.count);
-    return { items: ranked, countryCount: countryTotal, total: totalCount };
+    return { items: ranked, total: totalCount };
   }, [destinations]);
 
   const toggle = useCallback(
@@ -128,14 +127,11 @@ const DestinationListInner: React.FC<DestinationListProps> = ({
       : formatCountryName(item.code, i18n.language) || item.name || item.code;
 
   /** ISPs of one country: name, a bar relative to that country's queries, and the count. */
-  const renderIsps = (item: RankedItem, label: string) => {
+  const renderIsps = (item: RankedItem) => {
     const isps = (ispCache[item.code] || []).slice(0, MAX_ISPS);
     const loading = loadingCode === item.code && isps.length === 0;
     return (
-      <div id={`dest-isps-${item.code}`} className="ml-13 mr-10 pb-3 pt-1">
-        <div className="text-xs font-semibold text-gray-500 mb-2">
-          {t("analytics.topIspsIn", "Top ISPs in {{country}}", { country: label })}
-        </div>
+      <div id={`dest-isps-${item.code}`} className="ml-13 mr-10 pb-3 pt-2">
         {loading ? (
           <div className="text-xs text-gray-400 italic py-1">{t("analytics.loading", "Loading...")}</div>
         ) : isps.length > 0 ? (
@@ -211,22 +207,13 @@ const DestinationListInner: React.FC<DestinationListProps> = ({
             className={`shrink-0 text-gray-400 transition-transform ${open ? "rotate-180" : ""}`}
           />
         </button>
-        {open && renderIsps(item, label)}
+        {open && renderIsps(item)}
       </li>
     );
   };
 
   return (
     <div className="w-full min-w-0 p-2 sm:p-3">
-      {/* What this is, how to read it, and the totals: no need to guess. */}
-      <p className="m-0 px-3 text-xs text-gray-500">{t("analytics.destinationHint", "Countries where your DNS queries were resolved to. Click a row to see its ISPs.")}</p>
-      <div className="mt-1 mb-2 px-3 text-xs text-gray-500">
-        {t("analytics.destinationSummary", "{{countries}} countries · {{total}} queries", {
-          countries: numberFmt(countryCount),
-          total: numberFmt(total),
-        })}
-      </div>
-
       <ul className="list-none m-0 p-0 space-y-0.5">{visible.map(renderRow)}</ul>
 
       {collapsible && (
@@ -243,7 +230,6 @@ const DestinationListInner: React.FC<DestinationListProps> = ({
             : t("analytics.showAllDestinations", "Show all ({{count}})", { count: items.length })}
         </Button>
       )}
-
     </div>
   );
 };
