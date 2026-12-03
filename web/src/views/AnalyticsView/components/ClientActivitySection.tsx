@@ -153,7 +153,7 @@ const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clien
             <tr>
               <th className="text-xs uppercase opacity-60">{t("analytics.ipAddress")}</th>
               <th className="text-xs uppercase opacity-60">{t("analytics.location")}</th>
-              <th className="text-xs uppercase opacity-60 text-right">{t("analytics.queries")}</th>
+              <th className="text-xs uppercase opacity-60"><span className="flex justify-end">{t("analytics.queries")}</span></th>
             </tr>
           </thead>
           <tbody>
@@ -163,8 +163,10 @@ const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clien
                   {c.client_ip || "-"}
                 </td>
                 <td className="align-top">{renderClientGeo(c)}</td>
-                <td className="text-right align-top">
-                      <Tag minimal className="font-bold">{Number(c.count).toLocaleString()}</Tag>
+                <td className="align-top">
+                      <span className="flex justify-end">
+                        <Tag minimal className="font-bold">{Number(c.count).toLocaleString()}</Tag>
+                      </span>
                     </td>
               </tr>
             ))}

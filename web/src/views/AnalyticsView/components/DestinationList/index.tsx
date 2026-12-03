@@ -131,7 +131,7 @@ export const DestinationList: React.FC<DestinationListProps> = ({
         {loadingCode === item.code && isps.length === 0 ? (
           <div className="text-xs text-gray-400 italic">{t("analytics.loading", "Loading...")}</div>
         ) : isps.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-1 max-w-3xl">
             {isps.slice(0, 10).map((isp) => (
               <div key={isp.name} className="flex items-center justify-between gap-2 text-xs">
                 <span className="truncate text-gray-700" title={isp.name}>{isp.name}</span>
@@ -184,9 +184,11 @@ export const DestinationList: React.FC<DestinationListProps> = ({
               <span className="w-11 shrink-0 text-right font-mono text-[11px] text-gray-500">{item.share.toFixed(1)}%</span>
             </span>
           </td>
-          <td className="align-middle text-right whitespace-nowrap">
-            <Tag minimal className="font-bold">{item.count.toLocaleString()}</Tag>
-            <ChevronDown size={13} className={`inline-block ml-1.5 -mt-0.5 opacity-40 transition-transform ${open ? "rotate-180" : ""}`} />
+          <td className="align-middle">
+            <span className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+              <Tag minimal className="font-bold">{item.count.toLocaleString()}</Tag>
+              <ChevronDown size={13} className={`shrink-0 opacity-40 transition-transform ${open ? "rotate-180" : ""}`} />
+            </span>
           </td>
         </tr>
         {open && (
@@ -247,7 +249,7 @@ export const DestinationList: React.FC<DestinationListProps> = ({
             <tr>
               <th className="text-xs uppercase opacity-60">{t("analytics.location", "Location")}</th>
               <th className="text-xs uppercase opacity-60">{t("analytics.share", "Share")}</th>
-              <th className="text-xs uppercase opacity-60 text-right">{t("analytics.queries", "Queries")}</th>
+              <th className="text-xs uppercase opacity-60"><span className="flex justify-end">{t("analytics.queries", "Queries")}</span></th>
             </tr>
           </thead>
           <tbody>{visible.map(renderRow)}</tbody>
