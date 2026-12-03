@@ -125,7 +125,13 @@ const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clien
 
   return (
     <Section title={t("analytics.clientActivity")} icon={<Globe size={16} />}>
-      <HTMLTable striped className="w-full mt-2">
+      <HTMLTable striped className="w-full mt-2 table-fixed">
+        {/* Fixed columns: long IPv6 / ISP text wraps inside its cell instead of stretching the table. */}
+        <colgroup>
+          <col className="w-36 sm:w-56" />
+          <col />
+          <col className="w-20 sm:w-28" />
+        </colgroup>
         <thead>
           <tr>
             <th className="text-xs uppercase opacity-60">{t("analytics.ipAddress")}</th>
@@ -136,10 +142,10 @@ const ClientActivitySectionImpl: React.FC<ClientActivitySectionProps> = ({ clien
         <tbody>
           {clients?.map((c, i) => (
             <tr key={i}>
-              <td className="font-mono text-xs align-top">
+              <td className="font-mono text-xs align-top break-all">
                 {c.client_ip || "-"}
               </td>
-              <td className="align-top">{renderClientGeo(c)}</td>
+              <td className="align-top min-w-0 wrap-anywhere">{renderClientGeo(c)}</td>
               <td className="text-right font-bold align-top">{c.count}</td>
             </tr>
           ))}

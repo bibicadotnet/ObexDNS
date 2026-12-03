@@ -544,7 +544,9 @@
     "stopSync": "Dừng đồng bộ",
     "anycastGlobalEdge": "Anycast / Mạng biên toàn cầu",
     "showAllDestinations": "Xem tất cả ({{count}})",
-    "showLess": "Thu gọn"
+    "showLess": "Thu gọn",
+    "destinationsHint": "Bấm vào quốc gia để xem nhà mạng chính",
+    "share": "Tỷ lệ"
   },
   "logs": {
     "title": "Nhật ký truy vấn",
