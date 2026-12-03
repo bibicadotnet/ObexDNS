@@ -39,7 +39,16 @@ export const AdvancedEcsCard: React.FC<AdvancedEcsCardProps> = ({ settings, setS
     setCustomMode(checked);
     if (!checked) {
       setErrors({ v4: false, v6: false, none: false });
-      setSettings({ ...settings, ecs: { ...ecs, use_client_ip: true } });
+      // Sync the stored subnets with what the fields show: a field the user emptied (which was never
+      // committed, since an empty custom subnet is not allowed) must not survive in the saved settings.
+      const c4 = checkEcsSubnet(v4, 4);
+      const c6 = checkEcsSubnet(v6, 6);
+      const nextV4 = c4.ok ? c4.value || undefined : ecs.ipv4_cidr;
+      const nextV6 = c6.ok ? c6.value || undefined : ecs.ipv6_cidr;
+      setSettings({
+        ...settings,
+        ecs: { ...ecs, use_client_ip: true, ipv4_cidr: nextV4, ipv6_cidr: nextV6 },
+      });
       return;
     }
     // ON: validate the values currently in the fields. Valid -> saved and used; invalid -> error, nothing saved.
