@@ -1,8 +1,11 @@
-import React from "react";
-import { Card, Elevation, H5, FormGroup, InputGroup, HTMLSelect, Button, Intent, Tag, Divider, Callout } from "@blueprintjs/core";
-import { Zap, MapPin, Activity } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Card, Elevation, H5, FormGroup, InputGroup, HTMLSelect, Button, Intent, Tag, Callout } from "@blueprintjs/core";
+import { Zap, Activity } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type {  TestResponse  } from "../types";
+import type { TestResponse } from "../types";
+import { GeoDetailsPanel } from "../../../components/GeoDetailsPanel";
+import { fetchPublicIpGeo, isPublicIpLiteral, type ApiGeoIpResponse } from "../../../utils/geoFlags";
+import { parseLogClientGeo, resolveGeoDisplay } from "../../LogsView/utils/destGeo";
 
 export interface DnsTestCardProps {
   testInput: { domain: string; type: string };
@@ -13,7 +16,31 @@ export interface DnsTestCardProps {
 }
 
 export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInput, handleDnsTest, testing, testResult }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+
+  const clientIp = testResult?.client_ip;
+  const [fallbackGeo, setFallbackGeo] = useState<{ ip: string; data: ApiGeoIpResponse | null } | null>(null);
+
+  // Server did not return local geoip (e.g. local DB not ready) -> fall back to the public lookup, same as Log Details.
+  useEffect(() => {
+    if (!clientIp || testResult?.client_geoip || !isPublicIpLiteral(clientIp)) return;
+    let cancelled = false;
+    fetchPublicIpGeo(clientIp).then((data) => {
+      if (!cancelled) setFallbackGeo({ ip: clientIp, data });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [clientIp, testResult?.client_geoip]);
+
+  const matchedFallback = fallbackGeo && fallbackGeo.ip === clientIp ? fallbackGeo.data : null;
+  const clientGeo = testResult ? parseLogClientGeo(testResult, matchedFallback) : null;
+  const clientDisplay = resolveGeoDisplay({
+    geo: clientGeo,
+    fallbackCountryCode: testResult?.geo_country,
+    locale: i18n.language,
+    t,
+  });
 
   return (
     <Card elevation={Elevation.TWO} className="border-t-2 border-blue-500">
@@ -32,8 +59,8 @@ export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInpu
             onKeyDown={(e) => e.key === "Enter" && handleDnsTest()}
           />
         </FormGroup>
-        <div className="flex justify-end gap-4 items-end">
-          <FormGroup label={t("settings.recordType")} className="w-32 mb-0">
+        <div className="flex justify-end gap-3 sm:gap-4 items-end">
+          <FormGroup label={t("settings.recordType")} className="flex-1 sm:flex-none sm:w-32 mb-0">
             <HTMLSelect
               fill
               large
@@ -46,14 +73,14 @@ export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInpu
               <option value="TXT">TXT</option>
             </HTMLSelect>
           </FormGroup>
-          <FormGroup label={"\u00A0"} className="mb-0">
-            <Button size="large" intent={Intent.PRIMARY} icon="search" text={t("settings.runTest")} onClick={handleDnsTest} loading={testing} />
+          <FormGroup label={"\u00A0"} className="flex-1 sm:flex-none mb-0">
+            <Button size="large" fill intent={Intent.PRIMARY} icon="search" text={t("settings.runTest")} onClick={handleDnsTest} loading={testing} />
           </FormGroup>
         </div>
 
         {testResult && (
-          <div className="bg-gray-50 p-6 rounded-xl border border-gray-100 space-y-6 animate-in fade-in slide-in-from-top-4">
-            <div className="flex flex-wrap gap-4 items-center">
+          <div className="bg-gray-50 p-3 sm:p-6 rounded-xl border border-gray-100 space-y-4 sm:space-y-6 animate-in fade-in slide-in-from-top-4">
+            <div className="flex flex-wrap gap-x-4 gap-y-3 items-center">
               <Tag
                 large
                 round
@@ -62,47 +89,57 @@ export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInpu
               >
                 {testResult.action}
               </Tag>
-              <div className="flex flex-col">
+              <div className="flex flex-col min-w-0">
                 <span className="text-[10px] uppercase font-bold opacity-40">{t("settings.hitRule")}</span>
-                <span className="text-sm font-bold">{testResult.reason || t("settings.defaultAllow")}</span>
+                <span className="text-sm font-bold break-words">{testResult.reason || t("settings.defaultAllow")}</span>
               </div>
-              <div className="flex flex-col border-l border-gray-200 pl-4">
+              <div className="flex flex-col sm:border-l sm:border-gray-200 sm:pl-4">
                 <span className="text-[10px] uppercase font-bold opacity-40">{t("settings.parseLatency")}</span>
                 <span className="text-sm font-mono font-bold">{testResult.latency ? `${testResult.latency}ms` : "-"}</span>
               </div>
-              {testResult.timings && (
-                <div className="flex flex-wrap gap-x-4 gap-y-1 border-l border-gray-200 pl-4 max-w-md">
-                  {Object.entries(testResult.timings).map(([stage, ms]) => (
-                    <div key={stage} className="flex gap-1 items-baseline">
-                      <span className="text-[9px] opacity-40 uppercase font-mono">{stage}:</span>
-                      <span className="text-[10px] font-mono font-bold">{ms}ms</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <Divider />
-              <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg shadow-sm border border-gray-100">
-                <MapPin size={14} className="text-red-500" />
-                <div className="flex flex-col">
-                  <span className="text-[10px] uppercase font-bold opacity-40 leading-none">{t("settings.sourceIp")}</span>
-                  <span className="text-xs font-mono">
-                    {testResult.client_ip} ({testResult.geo_country})
-                  </span>
-                </div>
+            </div>
+
+            {testResult.timings && Object.keys(testResult.timings).length > 0 && (
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {Object.entries(testResult.timings).map(([stage, ms]) => (
+                  <div key={stage} className="flex gap-1 items-baseline">
+                    <span className="text-[9px] text-gray-500 uppercase font-mono">{stage}:</span>
+                    <span className="text-[10px] font-mono font-bold">{ms}ms</span>
+                  </div>
+                ))}
               </div>
+            )}
+
+            {/* Source IP: full-width so city / ISP / ASN have room, same panel as Log Details */}
+            <div className="bg-white p-3 rounded-lg shadow-sm border border-gray-100">
+              <GeoDetailsPanel
+                geo={clientGeo}
+                headerLabel={t("settings.sourceIp")}
+                primaryText={testResult.client_ip || "-"}
+                copyValue={testResult.client_ip || undefined}
+                flagCode={clientDisplay.flagCode}
+                countryTitle={clientDisplay.countryTitle}
+                isAnycastOnly={clientDisplay.isAnycastOnly}
+                locationTitle={clientDisplay.locationTitle}
+              />
             </div>
 
             <div className="space-y-3">
               <div className="text-[10px] uppercase font-bold opacity-40 flex items-center gap-1">
                 <Activity size={10} /> {t("settings.answerSection")}
               </div>
-              <div className="font-mono text-sm leading-relaxed bg-white p-4 rounded-xl border border-gray-100 shadow-inner">
+              <div className="font-mono text-sm leading-relaxed bg-white p-2 sm:p-4 rounded-xl border border-gray-100 shadow-inner">
                 {testResult.answers && testResult.answers.length > 0 ? (
                   testResult.answers.map((a: any, i: number) => (
-                    <div key={i} className="flex gap-4 py-1 border-b border-gray-50 last:border-0 hover:bg-blue-50/50 transition-colors px-2">
-                      <span className="w-16 font-bold text-blue-500">{a.type}</span>
-                      <span className="flex-1">{a.data}</span>
-                      <span className="text-[10px] opacity-30 italic">TTL: {a.ttl}s</span>
+                    <div
+                      key={i}
+                      className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-4 py-2 sm:py-1 border-b border-gray-100 last:border-0 hover:bg-blue-50/50 transition-colors px-2"
+                    >
+                      <span className="sm:w-16 shrink-0 font-bold text-blue-500">{a.type}</span>
+                      <span className="flex-1 min-w-0 break-all">{a.data}</span>
+                      <span className="shrink-0 self-start sm:self-auto text-[11px] font-semibold text-gray-600 bg-gray-200/70 rounded px-1.5 py-0.5 whitespace-nowrap">
+                        TTL: {a.ttl}s
+                      </span>
                     </div>
                   ))
                 ) : (

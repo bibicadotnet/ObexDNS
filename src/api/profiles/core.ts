@@ -3,9 +3,10 @@ import { ProfileModel } from "../../models/profile";
 import { ListModel } from "../../models/list";
 import { LogModel } from "../../models/log";
 import { generateId } from "../../lib/auth";
-import { isSafeUrl, isSafeUrlWithDnsCheck } from "../../utils/validator";
+import { isSafeUrl, isSafeUrlWithDnsCheck, isPublicInternetIP } from "../../utils/validator";
 import { buildDNSQuery, parseDNSAnswer } from "../../utils/dns";
-import { resolveClientGeoCountry } from "../../utils/geoip";
+import { resolveClientGeoCountry, fetchGeoIP, isLocalGeoReady } from "../../utils/geoip";
+import { isServerClientIp, maskLogEntryForServerLocation, resolveServerIdentity } from "../../utils/serverIdentity";
 import { pipeline } from "../../pipeline";
 import { PROFILE_NAME_REGEX } from "../../utils/validator";
 import { getDefaultUpstreamUrl, getDefaultProfileFilterUrls, getPresetUpstreams } from "../../constants/presets";
@@ -497,17 +498,39 @@ export async function handleProfilesCoreRequest(
     const { domain, type } = await request.json() as { domain: string, type: string };
     const rawQuery = buildDNSQuery(domain, type);
     const result = await pipeline.process(request, { name: domain, type, raw: rawQuery }, { profileId, startTime: Date.now(), env, ctx });
-    return new Response(JSON.stringify({
+    const clientIp = request.headers.get("CF-Connecting-IP") || "127.0.0.1";
+
+    const requestCache = typeof caches !== 'undefined' ? (caches as any).default : null;
+    const serverIdentity = env.SERVERFULL_LOCATION?.trim()
+      ? await resolveServerIdentity(env, new URL(request.url).hostname, requestCache).catch(() => null)
+      : null;
+
+    let payload: Record<string, any> = {
       action: result.action,
       reason: result.reason,
       answers: result.answer.length > 0 ? parseDNSAnswer(result.answer) : [],
       diagnostics: result.diagnostics,
       latency: result.latency,
       timings: result.timings,
-      client_ip: request.headers.get("CF-Connecting-IP") || "127.0.0.1",
-      geo_country: await resolveClientGeoCountry(request, request.headers.get("CF-Connecting-IP") || "127.0.0.1"),
-      success: true 
-    }), { headers: { 'Content-Type': 'application/json' } });
+      client_ip: clientIp,
+      geo_country: await resolveClientGeoCountry(request, clientIp),
+      success: true
+    };
+
+    // Same enrichment as GET /logs/:id so the Resolution Test Tool can render city / ISP / ASN.
+    if (
+      isLocalGeoReady() &&
+      isPublicInternetIP(clientIp) &&
+      !(serverIdentity && isServerClientIp(clientIp, serverIdentity))
+    ) {
+      const clientGeo = await fetchGeoIP(clientIp).catch(() => null);
+      if (clientGeo) payload.client_geoip = JSON.stringify(clientGeo);
+    }
+    if (serverIdentity) {
+      payload = maskLogEntryForServerLocation(payload, serverIdentity);
+    }
+
+    return new Response(JSON.stringify(payload), { headers: { 'Content-Type': 'application/json' } });
   }
 
   return new Response("Not Found", { status: 404 });

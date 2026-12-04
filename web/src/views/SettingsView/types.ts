@@ -65,5 +65,6 @@ export interface ResolutionResult {
 export interface TestResponse extends ResolutionResult {
   client_ip: string;
   geo_country: string;
+  client_geoip?: string;
   answers: { type: string; data: string; ttl: number }[];
 }
