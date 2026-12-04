@@ -63,6 +63,12 @@ export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInpu
     ...(testResult?.answers ?? []).filter((a) => a.geo).map((a) => a.data.length),
   );
 
+  // Size the TTL column to the longest value in the current answer list.
+  const ttlColumnCh = Math.max(
+    0,
+    ...(testResult?.answers ?? []).map((a) => `TTL: ${a.ttl}s`.length),
+  );
+
   return (
     <Card elevation={Elevation.TWO} className="border-t-2 border-blue-500">
       <H5 className="section-title flex items-center gap-2 mb-6!">
@@ -147,7 +153,7 @@ export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInpu
               </div>
               <div
                 className="@container font-mono text-sm leading-relaxed bg-white p-2 sm:p-4 rounded-xl border border-gray-100 shadow-inner"
-                style={{ "--ip-w": `${ipColumnCh + 1}ch` } as React.CSSProperties}
+                style={{ "--ip-w": `${ipColumnCh + 1}ch`, "--ttl-w": `${ttlColumnCh}ch` } as React.CSSProperties}
               >
                 {testResult.answers && testResult.answers.length > 0 ? (
                   testResult.answers.map((a: any, i: number) => (
@@ -168,7 +174,7 @@ export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInpu
                           {renderAnswerGeo(a.geo)}
                         </span>
                       )}
-                      <span className="order-2 ml-auto shrink-0 whitespace-nowrap @md:order-3 @md:ml-0 @md:w-[12ch] @2xl:order-4">
+                      <span className="order-2 ml-auto shrink-0 whitespace-nowrap @md:order-3 @md:ml-0 @md:w-(--ttl-w) @2xl:order-4">
                         TTL: {a.ttl}s
                       </span>
                     </div>
