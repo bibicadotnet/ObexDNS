@@ -17,6 +17,19 @@ export interface DnsTestCardProps {
 export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInput, handleDnsTest, testing, testResult }) => {
   const { t, i18n } = useTranslation();
 
+  // Lets long names wrap after a dot instead of mid-label on narrow screens.
+  const renderData = (data: string) =>
+    data.split(".").map((part, i, arr) => (
+      <React.Fragment key={i}>
+        {part}
+        {i < arr.length - 1 && (
+          <>
+            .<wbr />
+          </>
+        )}
+      </React.Fragment>
+    ));
+
   // Compact one-liner for quick "where does this IP live": flag + "AS45899 VNPT Corp".
   const renderAnswerGeo = (geo?: Record<string, any>) => {
     if (!geo) return null;
@@ -133,25 +146,31 @@ export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInpu
                 <Activity size={10} /> {t("settings.answerSection")}
               </div>
               <div
-                className="font-mono text-sm leading-relaxed bg-white p-2 sm:p-4 rounded-xl border border-gray-100 shadow-inner"
-                style={{ "--ip-w": `${ipColumnCh}ch` } as React.CSSProperties}
+                className="@container font-mono text-sm leading-relaxed bg-white p-2 sm:p-4 rounded-xl border border-gray-100 shadow-inner"
+                style={{ "--ip-w": `${ipColumnCh + 1}ch` } as React.CSSProperties}
               >
                 {testResult.answers && testResult.answers.length > 0 ? (
                   testResult.answers.map((a: any, i: number) => (
                     <div
                       key={i}
-                      className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 sm:flex-nowrap sm:gap-4 py-2 sm:py-1.5 border-b border-gray-100 last:border-0 hover:bg-blue-50/50 transition-colors px-2"
+                      className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 @md:gap-x-4 @2xl:flex-nowrap py-2 @md:py-1.5 border-b border-gray-100 last:border-0 hover:bg-blue-50/50 transition-colors px-2"
                     >
-                      <span className="order-1 sm:w-16 shrink-0 font-bold text-blue-500">{a.type}</span>
+                      <span className="order-1 @md:w-16 shrink-0 font-bold text-blue-500">{a.type}</span>
                       <span
-                        className={`order-3 w-full sm:order-2 min-w-0 break-all ${
-                          a.geo ? "sm:shrink-0 sm:w-(--ip-w)" : "sm:w-auto sm:flex-1"
+                        className={`order-3 w-full min-w-0 break-words @md:order-2 @md:w-auto @md:flex-1 ${
+                          a.geo ? "@2xl:flex-none @2xl:w-(--ip-w) @2xl:whitespace-nowrap" : ""
                         }`}
                       >
-                        {a.data}
+                        {a.geo ? a.data : renderData(a.data)}
                       </span>
-                      {a.geo && <span className="order-4 w-full sm:w-auto sm:order-3 sm:flex-1 min-w-0 flex">{renderAnswerGeo(a.geo)}</span>}
-                      <span className="order-2 sm:order-4 ml-auto sm:ml-0 shrink-0 whitespace-nowrap sm:w-[12ch]">TTL: {a.ttl}s</span>
+                      {a.geo && (
+                        <span className="order-4 w-full min-w-0 flex @md:pl-20 @2xl:order-3 @2xl:w-auto @2xl:flex-1 @2xl:pl-0">
+                          {renderAnswerGeo(a.geo)}
+                        </span>
+                      )}
+                      <span className="order-2 ml-auto shrink-0 whitespace-nowrap @md:order-3 @md:ml-0 @md:w-[12ch] @2xl:order-4">
+                        TTL: {a.ttl}s
+                      </span>
                     </div>
                   ))
                 ) : (
