@@ -5,8 +5,8 @@ import { LogModel } from "../../models/log";
 import { generateId } from "../../lib/auth";
 import { isSafeUrl, isSafeUrlWithDnsCheck, isPublicInternetIP } from "../../utils/validator";
 import { buildDNSQuery, parseDNSAnswer } from "../../utils/dns";
-import { resolveClientGeoCountry, fetchGeoIP, isLocalGeoReady } from "../../utils/geoip";
-import { isServerClientIp, maskLogEntryForServerLocation, resolveServerIdentity } from "../../utils/serverIdentity";
+import { resolveClientGeoCountry, fetchGeoIP } from "../../utils/geoip";
+import { buildServerLocationGeoPayload, isServerClientIp, isServerDestination, resolveServerIdentity } from "../../utils/serverIdentity";
 import { pipeline } from "../../pipeline";
 import { PROFILE_NAME_REGEX } from "../../utils/validator";
 import { getDefaultUpstreamUrl, getDefaultProfileFilterUrls, getPresetUpstreams } from "../../constants/presets";
@@ -505,30 +505,43 @@ export async function handleProfilesCoreRequest(
       ? await resolveServerIdentity(env, new URL(request.url).hostname, requestCache).catch(() => null)
       : null;
 
-    let payload: Record<string, any> = {
+    const rawAnswers = result.answer.length > 0 ? parseDNSAnswer(result.answer) : [];
+
+    // Local geoip for every A/AAAA answer IP (same source as `dest_geoip` in Log Details).
+    const uniqueIps = [...new Set(
+      rawAnswers.filter((a) => (a.type === "A" || a.type === "AAAA") && isPublicInternetIP(a.data)).map((a) => a.data)
+    )].slice(0, 16);
+    const geoByIp = new Map<string, unknown>();
+    await Promise.all(uniqueIps.map(async (ip) => {
+      if (serverIdentity && isServerDestination(domain, ip, serverIdentity)) {
+        geoByIp.set(ip, buildServerLocationGeoPayload(serverIdentity.location));
+        return;
+      }
+      const g = await fetchGeoIP(ip).catch(() => null);
+      if (g) geoByIp.set(ip, g);
+    }));
+
+    const answers = rawAnswers.map((a) => {
+      const geo = geoByIp.get(a.data);
+      if (!geo) return a;
+      const masked = serverIdentity && isServerDestination(domain, a.data, serverIdentity);
+      return { ...a, data: masked ? serverIdentity!.location.label : a.data, geo };
+    });
+
+    const clientCountry = await resolveClientGeoCountry(request, clientIp);
+    const payload = {
       action: result.action,
       reason: result.reason,
-      answers: result.answer.length > 0 ? parseDNSAnswer(result.answer) : [],
+      answers,
       diagnostics: result.diagnostics,
       latency: result.latency,
       timings: result.timings,
-      client_ip: clientIp,
-      geo_country: await resolveClientGeoCountry(request, clientIp),
+      client_ip: serverIdentity && isServerClientIp(clientIp, serverIdentity) ? serverIdentity.location.label : clientIp,
+      geo_country: serverIdentity && isServerClientIp(clientIp, serverIdentity)
+        ? (serverIdentity.location.countryCode || "UNKNOWN")
+        : clientCountry,
       success: true
     };
-
-    // Same enrichment as GET /logs/:id so the Resolution Test Tool can render city / ISP / ASN.
-    if (
-      isLocalGeoReady() &&
-      isPublicInternetIP(clientIp) &&
-      !(serverIdentity && isServerClientIp(clientIp, serverIdentity))
-    ) {
-      const clientGeo = await fetchGeoIP(clientIp).catch(() => null);
-      if (clientGeo) payload.client_geoip = JSON.stringify(clientGeo);
-    }
-    if (serverIdentity) {
-      payload = maskLogEntryForServerLocation(payload, serverIdentity);
-    }
 
     return new Response(JSON.stringify(payload), { headers: { 'Content-Type': 'application/json' } });
   }

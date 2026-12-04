@@ -1,11 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Card, Elevation, H5, FormGroup, InputGroup, HTMLSelect, Button, Intent, Tag, Callout } from "@blueprintjs/core";
-import { Zap, Activity } from "lucide-react";
+import { Zap, MapPin, Activity } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { TestResponse } from "../types";
-import { GeoDetailsPanel } from "../../../components/GeoDetailsPanel";
-import { fetchPublicIpGeo, isPublicIpLiteral, type ApiGeoIpResponse } from "../../../utils/geoFlags";
-import { parseLogClientGeo, resolveGeoDisplay } from "../../LogsView/utils/destGeo";
+import { getFlagEmoji } from "../../../utils/getFlagEmoji";
+import { parseLogDestGeo, resolveGeoDisplay } from "../../LogsView/utils/destGeo";
 
 export interface DnsTestCardProps {
   testInput: { domain: string; type: string };
@@ -18,29 +17,38 @@ export interface DnsTestCardProps {
 export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInput, handleDnsTest, testing, testResult }) => {
   const { t, i18n } = useTranslation();
 
-  const clientIp = testResult?.client_ip;
-  const [fallbackGeo, setFallbackGeo] = useState<{ ip: string; data: ApiGeoIpResponse | null } | null>(null);
-
-  // Server did not return local geoip (e.g. local DB not ready) -> fall back to the public lookup, same as Log Details.
-  useEffect(() => {
-    if (!clientIp || testResult?.client_geoip || !isPublicIpLiteral(clientIp)) return;
-    let cancelled = false;
-    fetchPublicIpGeo(clientIp).then((data) => {
-      if (!cancelled) setFallbackGeo({ ip: clientIp, data });
+  // Compact one-liner for quick "where does this IP live": flag + "AS45899 VNPT Corp".
+  const renderAnswerGeo = (geo?: Record<string, any>) => {
+    if (!geo) return null;
+    const parsed = parseLogDestGeo({
+      dest_geoip: JSON.stringify(geo),
+      dest_country_code: geo.country_code,
+      dest_country: geo.country,
+      dest_isp: geo.isp,
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [clientIp, testResult?.client_geoip]);
+    if (!parsed) return null;
+    const d = resolveGeoDisplay({ geo: parsed, locale: i18n.language, t });
+    const network = parsed.isp || parsed.org;
+    const asText = parsed.as
+      ? network && !parsed.as.toLowerCase().includes(network.toLowerCase())
+        ? `${parsed.as} ${network}`
+        : parsed.as
+      : network;
+    const label = asText || d.countryTitle;
+    const tooltip = [d.locationTitle, d.countryTitle].filter((v, i, arr) => v && arr.indexOf(v) === i).join(", ");
+    return (
+      <span className="flex items-center gap-1.5 min-w-0 text-xs text-gray-700 font-sans" title={tooltip || undefined}>
+        {d.flagCode && <span className="shrink-0">{getFlagEmoji(d.isAnycastOnly ? "ANYCAST" : d.flagCode)}</span>}
+        <span className="truncate">{label}</span>
+      </span>
+    );
+  };
 
-  const matchedFallback = fallbackGeo && fallbackGeo.ip === clientIp ? fallbackGeo.data : null;
-  const clientGeo = testResult ? parseLogClientGeo(testResult, matchedFallback) : null;
-  const clientDisplay = resolveGeoDisplay({
-    geo: clientGeo,
-    fallbackCountryCode: testResult?.geo_country,
-    locale: i18n.language,
-    t,
-  });
+  // Width (in monospace chars) of the IP column = longest answer IP that gets a geo label, so geo labels line up.
+  const ipColumnCh = Math.max(
+    0,
+    ...(testResult?.answers ?? []).filter((a) => a.geo).map((a) => a.data.length),
+  );
 
   return (
     <Card elevation={Elevation.TWO} className="border-t-2 border-blue-500">
@@ -110,36 +118,40 @@ export const DnsTestCard: React.FC<DnsTestCardProps> = ({ testInput, setTestInpu
               </div>
             )}
 
-            {/* Source IP: full-width so city / ISP / ASN have room, same panel as Log Details */}
-            <div className="bg-white p-3 rounded-lg shadow-sm border border-gray-100">
-              <GeoDetailsPanel
-                geo={clientGeo}
-                headerLabel={t("settings.sourceIp")}
-                primaryText={testResult.client_ip || "-"}
-                copyValue={testResult.client_ip || undefined}
-                flagCode={clientDisplay.flagCode}
-                countryTitle={clientDisplay.countryTitle}
-                isAnycastOnly={clientDisplay.isAnycastOnly}
-                locationTitle={clientDisplay.locationTitle}
-              />
+            <div className="inline-flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg shadow-sm border border-gray-100 max-w-full">
+              <MapPin size={14} className="text-red-500 shrink-0" />
+              <div className="flex flex-col min-w-0">
+                <span className="text-[10px] uppercase font-bold opacity-40 leading-none">{t("settings.sourceIp")}</span>
+                <span className="text-xs font-mono break-all">
+                  {testResult.client_ip} ({testResult.geo_country})
+                </span>
+              </div>
             </div>
 
             <div className="space-y-3">
               <div className="text-[10px] uppercase font-bold opacity-40 flex items-center gap-1">
                 <Activity size={10} /> {t("settings.answerSection")}
               </div>
-              <div className="font-mono text-sm leading-relaxed bg-white p-2 sm:p-4 rounded-xl border border-gray-100 shadow-inner">
+              <div
+                className="font-mono text-sm leading-relaxed bg-white p-2 sm:p-4 rounded-xl border border-gray-100 shadow-inner"
+                style={{ "--ip-w": `${ipColumnCh}ch` } as React.CSSProperties}
+              >
                 {testResult.answers && testResult.answers.length > 0 ? (
                   testResult.answers.map((a: any, i: number) => (
                     <div
                       key={i}
-                      className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-4 py-2 sm:py-1 border-b border-gray-100 last:border-0 hover:bg-blue-50/50 transition-colors px-2"
+                      className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 sm:flex-nowrap sm:gap-4 py-2 sm:py-1.5 border-b border-gray-100 last:border-0 hover:bg-blue-50/50 transition-colors px-2"
                     >
-                      <span className="sm:w-16 shrink-0 font-bold text-blue-500">{a.type}</span>
-                      <span className="flex-1 min-w-0 break-all">{a.data}</span>
-                      <span className="shrink-0 self-start sm:self-auto text-[11px] font-semibold text-gray-600 bg-gray-200/70 rounded px-1.5 py-0.5 whitespace-nowrap">
-                        TTL: {a.ttl}s
+                      <span className="order-1 sm:w-16 shrink-0 font-bold text-blue-500">{a.type}</span>
+                      <span
+                        className={`order-3 w-full sm:order-2 min-w-0 break-all ${
+                          a.geo ? "sm:shrink-0 sm:w-(--ip-w)" : "sm:w-auto sm:flex-1"
+                        }`}
+                      >
+                        {a.data}
                       </span>
+                      {a.geo && <span className="order-4 w-full sm:w-auto sm:order-3 sm:flex-1 min-w-0 flex">{renderAnswerGeo(a.geo)}</span>}
+                      <span className="order-2 sm:order-4 ml-auto sm:ml-0 shrink-0 whitespace-nowrap sm:w-[12ch]">TTL: {a.ttl}s</span>
                     </div>
                   ))
                 ) : (
