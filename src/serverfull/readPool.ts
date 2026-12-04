@@ -23,6 +23,8 @@
  *    DNS process before any report.
  *  - Bounded: at most SQLITE_READ_QUEUE_MAX waiting queries (default 256); beyond that a query is rejected
  *    instead of piling up memory.
+ *  - Lazy: children exist only while reports are being used (SQLITE_READ_IDLE_MS); the first query after an idle
+ *    period pays one process start (tens of ms), later ones reuse the warm child.
  *  - Falls back to the main connection when workers cannot start (missing file, crashes in a loop), exactly
  *    the behaviour before this existed.
  *
@@ -34,6 +36,9 @@
  *   SQLITE_READ_AGING_MS     queue time that offsets one priority level, default 3000
  *   SQLITE_READ_CANCEL_KILL_MS  a cancelled query running longer than this is killed, default 1000
  *   SQLITE_READ_NICE         nice value of the children, 0-19 (default 15; higher = yields CPU to DNS)
+ *   SQLITE_READ_IDLE_MS      lazy spawn + idle reap: a child is forked on the first query that needs it and is
+ *                            stopped after this many ms without work, so an unused pool holds no RAM
+ *                            (default 60000; 0 = old behaviour: all children forked at start and kept forever)
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -65,6 +70,9 @@ interface Slot {
   job: { id: number; job: Job; startedAt: number; timer: ReturnType<typeof setTimeout>; killTimer?: ReturnType<typeof setTimeout> } | null;
   failures: number;
   gaveUp: boolean;
+  /** Lazy mode: no child on purpose; pump() forks one when a queued job needs it. */
+  dormant: boolean;
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 const BUSY_MESSAGE = 'Database is busy with other reports; try again in a moment';
@@ -95,6 +103,7 @@ export class NodeD1ReadPool {
   private readonly agingMs: number;
   private readonly cancelKillMs: number;
   private readonly nice: number;
+  private readonly idleMs: number;
 
   constructor(
     private readonly main: D1Database,
@@ -107,6 +116,11 @@ export class NodeD1ReadPool {
     this.agingMs = envInt('SQLITE_READ_AGING_MS', 3000, 0);
     this.cancelKillMs = envInt('SQLITE_READ_CANCEL_KILL_MS', 1000, 0);
     this.nice = Math.min(19, envInt('SQLITE_READ_NICE', 15, 0));
+    this.idleMs = envInt('SQLITE_READ_IDLE_MS', 60_000, 0);
+  }
+
+  private get lazy(): boolean {
+    return this.idleMs > 0;
   }
 
   /** Starts the workers. Returns false (and everything keeps running on the main connection) when it cannot. */
@@ -126,12 +140,76 @@ export class NodeD1ReadPool {
       return false;
     }
     for (let i = 0; i < this.size; i++) {
-      const slot: Slot = { worker: null, ready: false, job: null, failures: 0, gaveUp: false };
+      const slot: Slot = { worker: null, ready: false, job: null, failures: 0, gaveUp: false, dormant: this.lazy };
       this.slots.push(slot);
-      this.spawn(slot);
+      if (!this.lazy) this.spawn(slot);
     }
-    console.log(`[SQLite D1] ${this.size} read-only worker process(es) started for Query Logs / Analytics.`);
+    if (this.lazy) {
+      console.log(
+        `[SQLite D1] Up to ${this.size} read-only worker process(es) for Query Logs / Analytics, started on demand and stopped after ${this.idleMs} ms idle.`
+      );
+    } else {
+      console.log(`[SQLite D1] ${this.size} read-only worker process(es) started for Query Logs / Analytics.`);
+    }
     return true;
+  }
+
+  private clearIdle(slot: Slot): void {
+    if (slot.idleTimer) {
+      clearTimeout(slot.idleTimer);
+      slot.idleTimer = undefined;
+    }
+  }
+
+  /** Lazy mode: a child that stays idle is stopped, so the pool gives its RAM back. */
+  private armIdle(slot: Slot): void {
+    this.clearIdle(slot);
+    if (!this.lazy || this.stopped || !slot.worker || slot.job) return;
+    slot.idleTimer = setTimeout(() => this.reap(slot), this.idleMs);
+    slot.idleTimer.unref?.();
+  }
+
+  private reap(slot: Slot): void {
+    slot.idleTimer = undefined;
+    const worker = slot.worker;
+    if (!worker || slot.job || !slot.ready || this.queue.length > 0 || this.stopped) return;
+    // Detach first: the 'exit' handler sees slot.worker !== worker and does not count it as a failure.
+    slot.worker = null;
+    slot.ready = false;
+    slot.dormant = true;
+    const killer = setTimeout(() => {
+      try {
+        worker.kill('SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }, 2000);
+    killer.unref?.();
+    worker.once('exit', () => clearTimeout(killer));
+    try {
+      worker.send({ type: 'stop' }); // the child closes its connection and exits
+    } catch {
+      try {
+        worker.kill('SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+
+  /** Lazy mode: wakes as many dormant slots as there are queued jobs that no idle or starting child can take. */
+  private wake(): void {
+    if (!this.lazy) return;
+    let pending = this.queue.length;
+    for (const s of this.slots) if (!s.gaveUp && !s.dormant && !s.job) pending--;
+    for (const s of this.slots) {
+      if (pending <= 0) return;
+      if (s.dormant && !s.gaveUp) {
+        s.dormant = false;
+        this.spawn(s);
+        pending--;
+      }
+    }
   }
 
   /** An idle child must not keep the process alive; a query in flight must (the answer is awaited). */
@@ -151,6 +229,7 @@ export class NodeD1ReadPool {
 
   private spawn(slot: Slot): void {
     if (this.stopped) return;
+    slot.dormant = false;
     let worker: ChildProcess;
     try {
       worker = fork(
@@ -184,6 +263,7 @@ export class NodeD1ReadPool {
         slot.ready = true;
         slot.failures = 0;
         this.hold(worker, false);
+        this.armIdle(slot);
         this.pump();
         return;
       }
@@ -193,6 +273,7 @@ export class NodeD1ReadPool {
       if (killTimer) clearTimeout(killTimer);
       slot.job = null;
       this.hold(worker, false);
+      this.armIdle(slot);
       this.detach(job);
       if (job.signal?.aborted) {
         job.reject(abortError());
@@ -207,6 +288,7 @@ export class NodeD1ReadPool {
     });
     const lost = (err?: unknown): void => {
       if (slot.worker !== worker) return;
+      this.clearIdle(slot);
       slot.worker = null;
       if (worker.exitCode === null && !worker.killed) worker.kill('SIGKILL');
       slot.ready = false;
@@ -249,9 +331,11 @@ export class NodeD1ReadPool {
       for (const job of waiting) void this.runOnMain(job);
       return;
     }
+    this.wake();
     for (const slot of this.slots) {
       if (this.queue.length === 0) return;
       if (!slot.ready || slot.job || !slot.worker) continue;
+      this.clearIdle(slot);
       const job = this.takeNext();
       const id = this.nextId++;
       const timer = setTimeout(() => this.onTimeout(slot, id), this.timeoutMs);
@@ -262,6 +346,7 @@ export class NodeD1ReadPool {
       } catch (err) {
         clearTimeout(timer);
         slot.job = null;
+        this.armIdle(slot);
         this.detach(job);
         job.reject(err instanceof Error ? err : new Error(String(err)));
       }
@@ -330,13 +415,20 @@ export class NodeD1ReadPool {
     this.detach(job);
     job.reject(reason);
     slot.failures = 0;
+    this.clearIdle(slot);
     // SIGKILL cannot be ignored: the statement dies with the process, CPU and read snapshot are released now.
     try {
       worker?.kill('SIGKILL');
     } catch {
       /* already gone */
     }
-    this.spawn(slot);
+    if (this.lazy) {
+      // No replacement until a query needs one (pump() below does that if jobs are already waiting).
+      slot.dormant = true;
+      this.pump();
+    } else {
+      this.spawn(slot);
+    }
   }
 
   private async runOnMain(job: Job): Promise<void> {
@@ -401,6 +493,7 @@ export class NodeD1ReadPool {
   /** Stops the workers (call before closing the main connection). */
   async stop(timeoutMs = 2000): Promise<void> {
     this.stopped = true;
+    for (const slot of this.slots) this.clearIdle(slot);
     const waiting = this.queue.splice(0);
     for (const job of waiting) {
       this.detach(job);

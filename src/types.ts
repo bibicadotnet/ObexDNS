@@ -113,6 +113,7 @@ export interface Env {
   SQLITE_READ_TIMEOUT_MS?: string | number;
   SQLITE_READ_QUEUE_MAX?: string | number;
   SQLITE_READ_CACHE_KB?: string | number;
+  SQLITE_READ_IDLE_MS?: string | number;
   SQLITE_RECLAIM_CHUNK_PAGES?: string | number;
   SQLITE_RECLAIM_MIN_FREE_PAGES?: string | number;
   SQLITE_RECLAIM_STOP_BELOW_PAGES?: string | number;
