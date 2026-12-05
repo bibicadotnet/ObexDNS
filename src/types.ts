@@ -122,6 +122,8 @@ export interface Env {
   NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS?: string | number;
   FAIL_OPEN_UPSTREAM?: string;
   DOH_H2_HEDGE_MS?: string | number;
+  DOH_H2_OPEN_PCT?: string | number;
+  DOH_H2_STATS_SEC?: string | number;
   CF_ZONE_ID?: string;
   CF_PURGE_TOKEN?: string;
   SESSION_LAST_ACTIVE_UPDATE_INTERVAL?: string | number;

@@ -147,7 +147,6 @@ export function createHttpRequestHandler(
           headers.set(k, String(v));
         }
       }
-      headers.set('X-Http-Version', req.httpVersion);
 
       // Populate remote client IP (supports direct connections, Cloudflare, Caddy, Nginx)
       clientIp = extractClientIp(headers, req.socket.remoteAddress, env.TRUSTED_PROXIES);

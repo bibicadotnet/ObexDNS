@@ -369,9 +369,9 @@ async function runTests() {
   }
   console.log('>>> [TEST D] SUCCESS: Native HTTP/2 connection succeeded!');
 
-  // Verify RFC 8484 §5.2 minimum HTTP version enforcement: HTTP/1.1 to /dns-query returns 505
-  console.log('>>> [TEST D] Testing RFC 8484 §5.2 rejection (HTTP/1.1 to /dns-query returns 505)...');
-  const h1DohRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+  // HTTP/1.0 and HTTP/1.1 clients are served on /dns-query too (RFC 8484 §5.2 is deliberately not enforced inbound)
+  console.log('>>> [TEST D] Testing that HTTP/1.1 to /dns-query is served (no 505)...');
+  const h1DohRes = await new Promise<{ status: number; httpVersion: string; contentType: string; bytes: number }>((resolve, reject) => {
     const req = https.get(
       `https://127.0.0.1:${HTTPS_TEST_PORT}/dns-query?dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB`,
       {
@@ -383,20 +383,29 @@ async function runTests() {
         }
       },
       (res) => {
-        let data = '';
-        res.on('data', (c) => data += c);
-        res.on('end', () => resolve({ status: res.statusCode || 0, body: data }));
+        let bytes = 0;
+        res.on('data', (c) => bytes += c.length);
+        res.on('end', () => resolve({
+          status: res.statusCode || 0,
+          httpVersion: res.httpVersion,
+          contentType: String(res.headers['content-type'] || ''),
+          bytes
+        }));
       }
     );
     req.on('error', reject);
   });
-  if (h1DohRes.status !== 505) {
-    throw new Error(`Expected 505 HTTP Version Not Supported for HTTP/1.1 DoH request, got ${h1DohRes.status}`);
+  if (h1DohRes.httpVersion !== '1.1') {
+    throw new Error(`Test setup error: expected an HTTP/1.1 exchange, got HTTP/${h1DohRes.httpVersion}`);
   }
-  if (!h1DohRes.body.includes('RFC 8484')) {
-    throw new Error(`Expected RFC 8484 explanation in 505 response, got ${h1DohRes.body}`);
+  if (h1DohRes.status === 505) {
+    throw new Error('HTTP/1.1 DoH request must not be rejected with 505 HTTP Version Not Supported');
   }
-  console.log('>>> [TEST D] SUCCESS: RFC 8484 §5.2 strictly enforces HTTP/2 minimum (HTTP 505 on HTTP/1.1)!');
+  // The server answers (a DNS message, or at worst an upstream failure reply): never a version error.
+  if (h1DohRes.status >= 500 && h1DohRes.status !== 502 && h1DohRes.status !== 503 && h1DohRes.status !== 504) {
+    throw new Error(`Unexpected status ${h1DohRes.status} for an HTTP/1.1 DoH request`);
+  }
+  console.log(`>>> [TEST D] SUCCESS: HTTP/1.1 DoH request served (status ${h1DohRes.status}, ${h1DohRes.contentType || 'no content-type'}, ${h1DohRes.bytes} bytes)!`);
 
   // ── TEST D2: Public System Endpoints (/api/resolve & /api/geoip) ──
   console.log('\n>>> [TEST D2] Testing Public /api/resolve and /api/geoip APIs...');
