@@ -23,9 +23,10 @@
  *     connection is being opened or while the session holds a copy of a query that is still undecided.
  *  7. An orphan accepts no new query and is closed gracefully: the queries running on it finish first.
  *
- * Errors: a query is NOT sent again when the upstream answered or failed it. The only exception is a refused stream
- * (REFUSED_STREAM, on Bun "stream ended without response") or a session that is going away (GOAWAY): the upstream gave
- * no answer and did not process the query, so it is sent once more on another session. A GOAWAY retires the session at once (Bun keeps handing out a session that has
+ * Errors: a query is NOT sent again when the upstream answered or failed it (an HTTP status is an answer). The only
+ * exception is a query that LOST ITS CONNECTION without an answer: a refused stream (REFUSED_STREAM, on Bun "stream
+ * ended without response"), a session that is going away (GOAWAY), or a connection reset or broken under it
+ * (ECONNRESET, EPIPE): DNS queries are idempotent, so it is sent once more on another session. A GOAWAY retires the session at once (Bun keeps handing out a session that has
  * received one). One summary line per origin every DOH_H2_STATS_SEC seconds goes to stdout (docker logs). No domain
  * or client address is ever written.
  *
@@ -168,6 +169,8 @@ interface OriginPool {
   /** When a connection was last opened because a query was slow: later slow queries share it. */
   lastSlowOpenAt: number;
   lastOpenFailAt: number;
+  /** Connections in a row that failed before their SETTINGS; reset by the first SETTINGS that arrives. */
+  openFailStreak: number;
   lastOpenError: string;
   lastOpenErrorCode: string;
   gateTimer: ReturnType<typeof setTimeout> | null;
@@ -283,15 +286,18 @@ function isStreamLevel(err: unknown): boolean {
 }
 
 /**
- * The upstream gave no answer and most likely did not process the query: it refused the stream (REFUSED_STREAM, rst
- * code 7) or the session is going away (GOAWAY). Bun reports a refused stream only as "stream ended without response"
- * (no error, rstCode 0), so that outcome counts too. Sending the query once more on another session costs the
- * upstream nothing (DNS queries are idempotent).
+ * The query lost its connection and got no answer: the upstream refused the stream (REFUSED_STREAM, rst code 7), the
+ * session is going away (GOAWAY), or the connection was reset / broken under it (ECONNRESET, EPIPE, a destroyed
+ * session). Bun reports a refused stream only as "stream ended without response" (no error, rstCode 0), so that
+ * outcome counts too. Whether the upstream processed the query does not matter: DNS queries are idempotent, so
+ * sending it once more on another session costs nothing, and the query does not fail for a connection that broke.
+ * An answer or an HTTP error status is NOT a lost connection: it is returned as it is.
  */
 function isUnprocessed(err: unknown): boolean {
-  if (errCode(err) === 'ERR_HTTP2_GOAWAY_SESSION') return true;
+  const code = errCode(err);
+  if (code === 'ERR_HTTP2_GOAWAY_SESSION' || code === 'ECONNRESET' || code === 'EPIPE' || code === 'ECONNABORTED' || code === 'ERR_HTTP2_INVALID_SESSION') return true;
   const msg = err instanceof Error ? err.message : String(err);
-  return /REFUSED_STREAM|GOAWAY|\(code 7\)|ended without response/.test(msg);
+  return /REFUSED_STREAM|GOAWAY|\(code 7\)|ended without response|ECONNRESET|socket hang up|session has been destroyed/i.test(msg);
 }
 
 /** Sending again cannot help: certificate problems and an upstream that does not speak HTTP/2. */
@@ -338,6 +344,7 @@ export class Http2SessionPool {
         handshakeMs: getHttp2PoolConfig().hedgeMs,
         lastSlowOpenAt: 0,
         lastOpenFailAt: 0,
+        openFailStreak: 0,
         lastOpenError: '',
         lastOpenErrorCode: '',
         gateTimer: null
@@ -397,6 +404,7 @@ export class Http2SessionPool {
         st.settingsAt = Date.now();
         if (st.handshakeTimer) clearTimeout(st.handshakeTimer);
         op.handshakeMs = Math.max(1, st.settingsAt - st.openedAt);
+        op.openFailStreak = 0;
       }
       if (typeof settings?.maxConcurrentStreams === 'number') st.remoteMax = settings.maxConcurrentStreams;
       this.pump(op); // queries waiting for a connection can go now (and the limit may have changed)
@@ -436,7 +444,13 @@ export class Http2SessionPool {
       op.lastOpenFailAt = Date.now();
       op.lastOpenError = err ? (errCode(err) ? `${errCode(err)}: ${err.message}` : err.message) : 'closed before the HTTP/2 handshake';
       op.lastOpenErrorCode = err ? errCode(err) : '';
-      if (!op.sessions.some((x) => this.isAlive(x))) {
+      op.openFailStreak++;
+      // One failed connection is not the upstream being down (a reset, a lost SYN): the queries that wait for it keep
+      // waiting for the next one, which opens after one measured handshake (mayOpen) and is bounded by each query's own
+      // timeout. They fail at once only when it cannot help: a second failure in a row, or an error that retrying does
+      // not change (certificate, no HTTP/2).
+      const giveUp = op.openFailStreak >= 2 || (err !== undefined && isFatal(err));
+      if (giveUp && !op.sessions.some((x) => this.isAlive(x))) {
         // Nothing left to wait for: the waiting queries fail now instead of sitting in the queue until their timeout.
         const waiters = op.waiters;
         op.waiters = [];
@@ -446,7 +460,7 @@ export class Http2SessionPool {
           w.reject(e);
         }
       }
-      if (!op.sessions.some((x) => this.isAlive(x))) {
+      if (giveUp && !op.sessions.some((x) => this.isAlive(x))) {
         // A resend waiting for "another" session has none left to wait for either.
         const rest: Waiter[] = [];
         for (const w of op.hedgeWaiters) {
