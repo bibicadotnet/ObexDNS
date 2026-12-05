@@ -17,13 +17,15 @@
  *  2. A query without an answer after the hedge delay (DOT_HEDGE_MS, default 100 ms) is
  *     sent a second time on ANOTHER connection (one is opened if there is none). Whoever answers first wins; the
  *     other copy is dropped.
- *  3. B won AND A has delivered nothing since that query was sent: A is silent (dead without FIN/RST), it is closed.
- *     If A kept answering other queries, only this query was slow and A stays.
- *  4. A connection that drains while another connection exists that is not silent is closed: the extra connection was
- *     only opened for a slow moment. One connection always stays.
- *  5. A connection the upstream closes (FIN/RST) leaves the pool at once. A query that was waiting on a connection
- *     that had already served replies and dropped (the upstream closed an idle connection as the query was sent) did
- *     not get processed, so it is sent once more on another connection (RFC 7766 §6.2.1).
+ *  3. B won AND A has delivered nothing since that query was sent: A is SUSPECT (dead without FIN/RST, or just slow:
+ *     one silent query cannot tell the two apart). A suspect connection takes no new queries, but the pool never drops
+ *     a query it is holding: the queries already waiting on A finish through their own hedge or timeout. Any reply
+ *     from A clears the suspicion.
+ *  4. A connection that drains is closed when it is suspect, or when another connection exists that is not suspect and
+ *     not silent: the extra connection was only opened for a slow moment. One healthy connection always stays.
+ *  5. A connection the upstream closes (FIN/RST) leaves the pool at once. A query that was waiting on it is sent once
+ *     more on another connection: DNS queries are idempotent (RFC 7766 §6.2.1), also when the connection never
+ *     delivered a reply.
  *  6. TLS sessions are cached per upstream and offered on reconnect (session resumption).
  *
  * Time is used only where no other signal exists: the hedge delay, the query timeout and the connect timeout.
@@ -46,7 +48,11 @@ export function getDotHedgeMs(): number {
   return Number.isFinite(n) && n >= 20 ? n : 100;
 }
 
-const CONNECT_TIMEOUT_MS = 3500;
+/**
+ * One TCP + TLS handshake attempt. Kept well below the 5 s query budget: a handshake that is black-holed is dropped and
+ * tried again (see launch()) instead of eating the whole budget of every query that waits on it.
+ */
+const CONNECT_TIMEOUT_MS = 2000;
 const MAX_FRAME = 65537; // 2-byte length prefix + 65535 bytes of DNS message
 /** DNS message IDs are 16 bit: the hard limit of DoT, at most this many queries wait on one connection (RFC 1035 §4.1.1). */
 const MAX_IDS = 65536;
@@ -119,6 +125,8 @@ class DotConnection {
   private buf: Uint8Array = new Uint8Array(0);
   private nextId = Math.floor(Math.random() * 65536);
   closed = false;
+  /** A hedge won against this connection while it had delivered nothing (rule 3). Cleared by any reply. */
+  suspect = false;
   /** Replies received so far. */
   responses = 0;
   lastResponseAt = 0;
@@ -214,7 +222,7 @@ class DotConnection {
         const p = this.pending.get(id);
         if (p) {
           this.pending.delete(id);
-          p.reject(new DotConnectionError(`Upstream write failed: ${err.message}`, this.responses > 0));
+          p.reject(new DotConnectionError(`Upstream write failed: ${err.message}`, true));
         }
         this.close();
       });
@@ -244,6 +252,7 @@ class DotConnection {
       // Any complete reply proves the connection is alive, even one nobody waits for any more.
       this.responses++;
       this.lastResponseAt = Date.now();
+      this.suspect = false;
       gotReply = true;
 
       const id = (msg[0] << 8) | msg[1];
@@ -262,9 +271,10 @@ class DotConnection {
     if (this.closed) return;
     this.closed = true;
     this.onClosed(this);
-    // A connection that already served replies and drops with queries waiting was most likely closed by the upstream
-    // while idle: those queries were not processed, so they may be sent again.
-    const retryable = this.responses > 0;
+    // Plain DNS queries are idempotent, so a query that lost its connection may always be sent once more on another
+    // connection (RFC 7766 §6.2.1) - also when this connection never delivered a reply. Upstreams do close or reset a
+    // brand-new connection on its first query; that must not fail the query.
+    const retryable = true;
     for (const [id, p] of this.pending) {
       this.pending.delete(id);
       p.reject(new DotConnectionError(reason, retryable));
@@ -342,7 +352,13 @@ class DotUpstream {
   /** Rule 4: an extra connection is closed once it drains and another one that is not silent exists. */
   private drained(c: DotConnection): void {
     if (c.closed) return;
-    const other = this.conns.some((x) => x !== c && !x.closed && !x.isSilent());
+    // A suspect connection has nothing left to wait for: dead or slow, it is not worth keeping (rule 3).
+    if (c.suspect) {
+      this.s.closedSilent++;
+      c.close();
+      return;
+    }
+    const other = this.conns.some((x) => x !== c && !x.closed && !x.suspect && !x.isSilent());
     if (other) {
       this.s.closedSurplus++;
       c.close();
@@ -352,7 +368,7 @@ class DotUpstream {
   private leastLoaded(exclude: DotConnection[], limit: number): DotConnection | undefined {
     let best: DotConnection | undefined;
     for (const c of this.conns) {
-      if (c.closed || c.isFull(limit) || exclude.includes(c)) continue;
+      if (c.closed || c.suspect || c.isFull(limit) || exclude.includes(c)) continue;
       if (!best || c.inflight < best.inflight) best = c;
     }
     return best;
@@ -362,14 +378,27 @@ class DotUpstream {
   private async launch(raw: Uint8Array, timeoutMs: number, exclude: DotConnection[]): Promise<Attempt> {
     const limit = getDotMaxInflight();
     const until = Date.now() + timeoutMs;
+    let openFailures = 0;
+    let lastErr: unknown;
     // Every round either finds a connection with room or waits for a connection to open (a network event), so this
     // cannot spin; a burst of N queries on a cold pool needs about N / limit rounds, hence no fixed number of tries.
     while (Date.now() < until) {
       const c = this.leastLoaded(exclude, limit);
-      if (c) return c.send(raw, timeoutMs);
-      await (this.opening ?? this.open());
+      if (c) return c.send(raw, Math.max(1, until - Date.now()));
+      try {
+        await (this.opening ?? this.open());
+      } catch (e) {
+        // The open this query waited on failed (timeout, refused, reset). Queries that joined it late still have most
+        // of their time left: open again instead of inheriting the failure. The short pause keeps an instant refusal
+        // from spinning; the loop ends with the query's own deadline.
+        lastErr = e;
+        openFailures++;
+        const pause = Math.min(50 * openFailures, 250);
+        if (Date.now() + pause >= until) break;
+        await new Promise<void>((r) => setTimeout(r, pause));
+      }
     }
-    throw new Error(`Connection to ${this.host}:${this.port} could not be kept open`);
+    throw lastErr instanceof Error ? lastErr : new Error(`Connection to ${this.host}:${this.port} could not be kept open`);
   }
 
   async query(raw: Uint8Array, timeoutMs: number): Promise<Uint8Array> {
@@ -418,11 +447,13 @@ class DotUpstream {
       const loser = winner.who === 'a' ? b : a;
       if (winner.o.ok && winner.who === 'b') {
         this.s.hedgesWon++;
-        // Rule 3, judged BEFORE the losing copy is dropped: A delivered nothing since this query was sent.
-        if (a.conn.lastResponseAt < a.sentAt && !a.conn.closed) { this.s.closedSilent++; a.conn.close(); }
+        // Rule 3, judged BEFORE the losing copy is dropped: A delivered nothing since this query was sent. A is only
+        // marked: queries still waiting on it are not dropped; dropping this copy drains A when nothing else waits.
+        if (a.conn.lastResponseAt < a.sentAt && !a.conn.closed) a.conn.suspect = true;
       }
       loser.abort();
       if (winner.o.ok) return winner.o.v;
+      if (retryable(winner.o.e) && attempt === 0) { tried.push(b.conn); this.s.retried++; continue; }
       throw winner.o.e;
     }
   }

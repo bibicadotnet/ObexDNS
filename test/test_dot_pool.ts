@@ -284,6 +284,52 @@ const key = (pool: any, port: number) => pool.statsSnapshot()[`127.0.0.1:${port}
   console.log("ok  burst of 101 / 300 / 650 queries on a cold pool: all answered");
 }
 
+// 10. a hedge win makes the connection suspect, never kills the other query waiting on it
+{
+  delete process.env.DOT_HEDGE_MS; delete process.env.DOT_MAX_INFLIGHT;
+  // connection 0 answers after 160 ms (slower than the 100 ms hedge); later connections answer at once. Nobody closes anything.
+  const srv = await startServer((c) => (c === 0 ? 160 : 0));
+  const pool = new DotClientPool();
+  const r1 = q("hedged.example", 1);
+  const r2 = q("hedged.example", 2); // a duplicate 40 ms later, still waiting on connection 0 when the first hedge wins
+  const p1 = pool.query("127.0.0.1", srv.port, r1, 3000);
+  await sleep(40);
+  const p2 = pool.query("127.0.0.1", srv.port, r2, 3000);
+  const [a1, a2] = await Promise.all([p1, p2]);
+  assert.ok(sameQ(a1, r1) && sameQ(a2, r2), "both queries answered");
+  await sleep(250);
+  const st = key(pool, srv.port);
+  assert.equal(st.retried, 0, "the pool never dropped a query it was holding, so nothing had to be resent");
+  assert.ok(st.closedSilent >= 1, "the suspect connection is closed once nothing waits on it");
+  assert.equal(st.connections, 1, "one healthy connection left");
+  pool.closeAll(); await srv.close();
+  console.log("ok  hedge win marks the connection suspect: the other waiting query is not dropped");
+}
+
+// 11. a dead connection (accepts, never answers) with several staggered queries on it: all answered, dead one gone
+{
+  delete process.env.DOT_HEDGE_MS; delete process.env.DOT_MAX_INFLIGHT;
+  const srv = await startServer((c) => (c === 0 ? "silent" : 0));
+  const pool = new DotClientPool();
+  const t0 = Date.now();
+  const ps: Promise<Uint8Array>[] = [];
+  const raws: Uint8Array[] = [];
+  for (let i = 0; i < 4; i++) {
+    raws.push(q("dead.example", 20 + i));
+    ps.push(pool.query("127.0.0.1", srv.port, raws[i], 3000));
+    await sleep(40);
+  }
+  const answers = await Promise.all(ps);
+  answers.forEach((a, i) => assert.ok(sameQ(a, raws[i]), `query ${i} answered`));
+  assert.ok(Date.now() - t0 < 1000, "all answered through hedges, none waited for its timeout");
+  await sleep(250);
+  const st = key(pool, srv.port);
+  assert.equal(st.retried, 0, "no query was dropped by the pool");
+  assert.equal(st.connections, 1, "the dead connection is gone, one healthy left");
+  pool.closeAll(); await srv.close();
+  console.log("ok  dead connection with staggered queries: all answered, dead connection removed");
+}
+
 console.log("DoT pool tests passed");
 process.exit(0);
 }
