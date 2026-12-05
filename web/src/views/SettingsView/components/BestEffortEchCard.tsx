@@ -8,7 +8,7 @@ import {
   PopoverNext,
   Intent,
 } from "@blueprintjs/core";
-import { Lock, ExternalLink } from "lucide-react";
+import { EyeOff, ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ProfileSettings } from "../types";
 
@@ -36,7 +36,7 @@ export const BestEffortEchCard: React.FC<BestEffortEchCardProps> = ({ settings, 
     <Card elevation={Elevation.ONE} className="h-full min-w-0">
       <div className="flex items-center justify-between min-h-[30px] mb-4">
         <H5 className="section-title flex items-center gap-2 m-0 text-purple-600">
-          <Lock size={18} /> {t("settings.echTitle")}
+          <EyeOff size={18} className="text-green-500" /> {t("settings.echTitle")}
         </H5>
         <PopoverNext
           placement="bottom-end"

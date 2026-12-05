@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Card, Elevation, H5, FormGroup, Switch, InputGroup, Intent } from "@blueprintjs/core";
-import { Globe } from "lucide-react";
+import { MapPin } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {  ProfileSettings  } from "../types";
 import { checkEcsSubnet } from "../../../utils/ecs";
@@ -93,7 +93,7 @@ export const AdvancedEcsCard: React.FC<AdvancedEcsCardProps> = ({ settings, setS
     <Card elevation={Elevation.ONE} className="h-full min-w-0">
       <div className="flex items-center justify-between min-h-[30px] mb-4">
         <H5 className="section-title flex items-center gap-2 m-0">
-          <Globe size={18} className="text-orange-500" /> {t("settings.ecsTitle")}
+          <MapPin size={18} className="text-orange-500" /> {t("settings.ecsTitle")}
         </H5>
       </div>
       <div className="space-y-4">
