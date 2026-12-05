@@ -65,10 +65,10 @@ export const UpstreamCard: React.FC<UpstreamCardProps> = ({ settings, setSetting
           <Server size={18} className="text-blue-500" /> {t("settings.upstreamTitle")}
         </H5>
       </div>
-      <FormGroup label="DoH (https://)">
+      <FormGroup label="DoH (https://) / DoT (tls://)">
         <InputGroup
           fill
-          placeholder="https://dns.example.com/dns-query"
+          placeholder="https://dns.example.com/dns-query  |  tls://dns.example.com"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => commit(draft)}

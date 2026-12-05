@@ -3,7 +3,7 @@ import React from "react";
 import type { UserInfo } from "../../types/auth";
 
 export interface ProfileSettings {
-  upstream: string[]; // DoH URLs or Classic DNS
+  upstream: string[]; // DoH URLs (https://), DoT (tls://) or Classic DNS
   ecs: {
     enabled: boolean;
     use_client_ip: boolean;

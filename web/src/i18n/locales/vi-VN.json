@@ -734,7 +734,7 @@
     "dnsIP": "DNS IP",
     "classicDns": "DNS truyền thống",
     "httpsOnly": "Chỉ hỗ trợ HTTPS",
-    "upstreamDesc": "Tất cả các truy vấn không bị chặn sẽ được chuyển tiếp đến máy chủ này. Chỉ hỗ trợ DoH (https://).",
+    "upstreamDesc": "Tất cả các truy vấn không bị chặn sẽ được chuyển tiếp đến máy chủ này. Hỗ trợ DoH (https://) và DoT (tls://, cổng mặc định 853).",
     "defaultPolicyTitle": "Hành vi chặn mặc định",
     "onNoMatch": "Khi không khớp quy tắc",
     "allowAll": "Cho phép tất cả truy vấn",

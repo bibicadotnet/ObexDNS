@@ -19,6 +19,10 @@ import { cacheUtils } from "../../utils/cache";
 import { isServerfullEnv } from "../../utils/serverfullEnv";
 import { envNumber } from "../../utils/envNumber";
 
+/** Schemes a user may type as upstream: DoH (https://) and DoT (tls:// or dot://, RFC 7858). */
+const USER_UPSTREAM_SCHEME = /^(https|tls|dot):\/\//;
+const UPSTREAM_FORMAT_ERROR = "Invalid upstream URL format. Only DoH (https://) and DoT (tls://) are supported.";
+
 /**
  * Helper to clamp profile settings to effective user role limits before returning to client.
  */
@@ -394,10 +398,10 @@ export async function handleProfilesCoreRequest(
       const previousUpstreams = Array.isArray(oldSettingsParsed.upstream) ? oldSettingsParsed.upstream : [];
       const presetUrls = new Set(getPresetUpstreams(env).map((p) => p.url));
       for (const url of newSettings.upstream) {
-        // Users may only enter DoH (https://). Admin-defined PRESET_UPSTREAMS entries (any scheme)
+        // Users may enter DoH (https://) or DoT (tls://). Admin-defined PRESET_UPSTREAMS entries (any scheme)
         // and an unchanged legacy value stay allowed so presets and unrelated settings still save.
-        if (!url.startsWith('https://') && !presetUrls.has(url) && !previousUpstreams.includes(url)) {
-          return new Response("Invalid upstream URL format. Only DoH (https://) is supported.", { status: 400 });
+        if (!USER_UPSTREAM_SCHEME.test(url) && !presetUrls.has(url) && !previousUpstreams.includes(url)) {
+          return new Response(UPSTREAM_FORMAT_ERROR, { status: 400 });
         }
         // 统一规范化后做安全检查（防 SSRF，包含 DNS 解析校验）
         const normalized = !url.includes('//') && !url.startsWith('/') ? `tcp://${url}` : url;
@@ -476,8 +480,8 @@ export async function handleProfilesCoreRequest(
     if (!upstream) {
       return new Response("Upstream is required.", { status: 400 });
     }
-    if (!upstream.startsWith('https://') && !getPresetUpstreams(env).some((p) => p.url === upstream)) {
-      return new Response("Invalid upstream URL format. Only DoH (https://) is supported.", { status: 400 });
+    if (!USER_UPSTREAM_SCHEME.test(upstream) && !getPresetUpstreams(env).some((p) => p.url === upstream)) {
+      return new Response(UPSTREAM_FORMAT_ERROR, { status: 400 });
     }
     const normalized = !upstream.includes('//') && !upstream.startsWith('/') ? `tcp://${upstream}` : upstream;
     if (!(await isSafeUrlWithDnsCheck(normalized))) {
