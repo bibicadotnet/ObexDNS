@@ -1,4 +1,4 @@
-import { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
+import { D1PreparedStatement } from "@cloudflare/workers-types";
 import { Env, ExecutionContext, ProfileSettings, ResolutionLog } from "../types";
 import { LogModel, generateLogId } from "../models/log";
 import type { RollupItem } from "../models/log/aggregation";
