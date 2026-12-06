@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Button,
   Callout,
@@ -11,6 +11,8 @@ import {
 import { GitBranch } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ProfileSettings } from "../types";
+import { countDomainUpstreams } from "../domainUpstreamCounts";
+import { getListLimits, type DomainUpstreamLimits } from "../../../services/system";
 
 export interface DomainUpstreamsSectionProps {
   settings: ProfileSettings;
@@ -18,21 +20,8 @@ export interface DomainUpstreamsSectionProps {
   onSave: (lines: string[]) => Promise<void>;
 }
 
-/** Rule count and number of distinct upstreams, for the summary line (the server does the real validation). */
-function summarize(lines: string[]): { rules: number; upstreams: number } {
-  let rules = 0;
-  const upstreams = new Set<string>();
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line.startsWith("[/")) continue;
-    const close = line.indexOf("/]", 2);
-    if (close === -1) continue;
-    rules++;
-    const upstream = line.slice(close + 2).trim();
-    if (upstream && upstream !== "#") upstreams.add(upstream);
-  }
-  return { rules, upstreams: upstreams.size };
-}
+/** Shown until the server's limits (DOMAIN_UPSTREAMS_MAX_* in the environment) arrive; the server enforces them. */
+const DEFAULT_LIMITS: DomainUpstreamLimits = { maxLines: 100, maxDomains: 200, maxUpstreams: 5 };
 
 function textToLines(text: string): string[] {
   const lines = text.split(/\r?\n/).map((l) => l.trim());
@@ -49,16 +38,45 @@ const SYNTAX_EXAMPLE = [
   "# comment",
 ].join("\n");
 
+/** "3 lines · 4 domains · 2 upstreams" with correct singular/plural. */
+function useCountsText() {
+  const { t } = useTranslation();
+  return (c: { lines: number; domains: number; upstreams: number; invalid?: number }) =>
+    [
+      t("settings.domainUpstreamsLines", { count: c.lines }),
+      t("settings.domainUpstreamsDomains", { count: c.domains }),
+      t("settings.domainUpstreamsUpstreams", { count: c.upstreams }),
+      ...(c.invalid ? [t("settings.domainUpstreamsInvalid", { count: c.invalid })] : []),
+    ].join(" · ");
+}
+
 export const DomainUpstreamsSection: React.FC<DomainUpstreamsSectionProps> = ({ settings, onSave }) => {
   const { t } = useTranslation();
+  const countsText = useCountsText();
+  const [limits, setLimits] = useState<DomainUpstreamLimits>(DEFAULT_LIMITS);
+  useEffect(() => {
+    let cancelled = false;
+    getListLimits()
+      .then((res) => {
+        if (!cancelled && res.domainUpstreams) setLimits(res.domainUpstreams);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const savedLines = settings.domain_upstreams ?? [];
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const summary = summarize(savedLines);
+  const summary = countDomainUpstreams(savedLines);
   const draftLines = textToLines(text);
+  const draft = countDomainUpstreams(draftLines);
+  const hasInvalid = draft.invalid > 0;
+  const overLimit =
+    draft.lines > limits.maxLines || draft.domains > limits.maxDomains || draft.upstreams > limits.maxUpstreams;
   const dirty = draftLines.join("\n") !== savedLines.join("\n");
 
   const openDialog = () => {
@@ -97,9 +115,9 @@ export const DomainUpstreamsSection: React.FC<DomainUpstreamsSectionProps> = ({ 
       >
         {t("settings.domainUpstreamsTitle")}
       </Button>
-      {summary.rules > 0 && (
+      {summary.domains > 0 && (
         <span className="text-xs opacity-60">
-          {t("settings.domainUpstreamsSummary", { rules: summary.rules, upstreams: summary.upstreams })}
+          {countsText(summary)}
         </span>
       )}
 
@@ -130,8 +148,14 @@ export const DomainUpstreamsSection: React.FC<DomainUpstreamsSectionProps> = ({ 
             />
 
             <div className="flex justify-between gap-3 text-xs text-gray-500">
-              <span>{t("settings.domainUpstreamsLines", { count: draftLines.length })}</span>
-              <span className="text-right">{t("settings.domainUpstreamsLimits")}</span>
+              <span className={overLimit || hasInvalid ? "text-red-600 font-medium" : undefined}>
+                {countsText(draft)}
+              </span>
+              <span className="text-right">{t("settings.domainUpstreamsLimits", {
+                lines: t("settings.domainUpstreamsLines", { count: limits.maxLines }),
+                domains: t("settings.domainUpstreamsDomains", { count: limits.maxDomains }),
+                upstreams: t("settings.domainUpstreamsDifferentUpstreams", { count: limits.maxUpstreams }),
+              })}</span>
             </div>
 
             {error && (
@@ -155,7 +179,7 @@ export const DomainUpstreamsSection: React.FC<DomainUpstreamsSectionProps> = ({ 
               <Button onClick={closeDialog} disabled={saving}>
                 {t("common.cancel", "Cancel")}
               </Button>
-              <Button intent={Intent.PRIMARY} onClick={save} loading={saving} disabled={saving || !dirty}>
+              <Button intent={Intent.PRIMARY} onClick={save} loading={saving} disabled={saving || !dirty || overLimit}>
                 {t("common.save", "Save")}
               </Button>
             </div>

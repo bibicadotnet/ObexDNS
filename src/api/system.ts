@@ -24,6 +24,7 @@ import {
 } from '../constants/presets';
 import { systemListsManager } from '../lib/filtering/systemListsManager';
 import { getMaxCustomLists } from '../constants/presets';
+import { getDomainUpstreamLimits } from '../lib/domainUpstreams';
 
 /**
  * Handles system/utility routes like /api/clientinfo and /api/substitute
@@ -199,7 +200,11 @@ export async function handleSystemRequest(request: Request, env: Env): Promise<R
   }
 
   if (url.pathname === '/api/presets/limits') {
-    return new Response(JSON.stringify({ maxCustomLists: getMaxCustomLists(env) }), { headers: { 'Content-Type': 'application/json' } });
+    const { maxLines, maxDomains, maxUpstreams } = getDomainUpstreamLimits(env);
+    return new Response(JSON.stringify({
+      maxCustomLists: getMaxCustomLists(env),
+      domainUpstreams: { maxLines, maxDomains, maxUpstreams }
+    }), { headers: { 'Content-Type': 'application/json' } });
   }
 
   if (url.pathname === '/api/presets/filters') {

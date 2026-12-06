@@ -48,6 +48,10 @@ export interface Env {
   FILTER_YIELD_SLEEP_MS?: string | number;
   MAX_REGEX_RULES?: string | number;
   MAX_CUSTOM_LISTS_PER_PROFILE?: string | number;
+  DOMAIN_UPSTREAMS_MAX_LINES?: string | number;
+  DOMAIN_UPSTREAMS_MAX_LINE_LENGTH?: string | number;
+  DOMAIN_UPSTREAMS_MAX_DOMAINS?: string | number;
+  DOMAIN_UPSTREAMS_MAX_UPSTREAMS?: string | number;
   LIST_FETCH_MAX_RETRIES?: string | number;
   LIST_FETCH_RETRY_DELAY_MS?: string | number;
   LIST_FETCH_MAX_REDIRECTS?: string | number;

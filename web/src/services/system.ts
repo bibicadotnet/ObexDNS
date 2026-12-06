@@ -127,8 +127,14 @@ export async function getPresetFilters(): Promise<any[]> {
   return res.json();
 }
 
-/** Per-profile limits configured by the admin (currently the custom list cap). */
-export async function getListLimits(): Promise<{ maxCustomLists: number }> {
+export interface DomainUpstreamLimits {
+  maxLines: number;
+  maxDomains: number;
+  maxUpstreams: number;
+}
+
+/** Per-profile limits configured by the admin: the custom list cap and the Domain Upstreams limits. */
+export async function getListLimits(): Promise<{ maxCustomLists: number; domainUpstreams?: DomainUpstreamLimits }> {
   const res = await fetch("/api/presets/limits");
   if (!res.ok) throw new Error("Failed to fetch list limits");
   return res.json();

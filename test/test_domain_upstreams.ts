@@ -3,6 +3,7 @@ import assert from "node:assert";
 import {
   DOMAIN_UPSTREAM_LIMITS,
   DomainUpstreamMatcher,
+  getDomainUpstreamLimits,
   getDomainUpstreamMatcher,
   parseDomainUpstreamLines,
   selectDomainUpstream,
@@ -195,7 +196,7 @@ async function testResolverHook() {
 
 // ── Settings API validation (cases that need no network) ────────────────────
 async function testApiValidation() {
-  const v = (raw: unknown, prev: any = {}) => validateDomainUpstreamSettings(raw, prev);
+  const v = (raw: unknown, prev: any = {}, env?: any) => validateDomainUpstreamSettings(raw, prev, env);
 
   let r = await v([`[/x.com/]${A}`, "", "# note", "", ""], { domain_upstreams: [`[/x.com/]${A}`] });
   assert.ok(r.ok, JSON.stringify(r));
@@ -243,14 +244,41 @@ async function testApiValidation() {
   const tooManyUpstreams = Array.from({ length: DOMAIN_UPSTREAM_LIMITS.maxUpstreams + 1 }, (_, i) => `[/d${i}.com/]tls://1.1.1.${i + 1}`);
   r = await v(tooManyUpstreams);
   assert.ok(!r.ok && /different upstreams/.test((r as any).error));
-  // Few lines (under maxLines), many domains per line: 8 x 300 = 2400 > maxDomains.
+  // Few lines (under maxLines), many domains per line: 8 x 300 = 2400 > maxDomains (200).
   const tooManyDomains = Array.from({ length: 8 }, (_, line) =>
     `[/${Array.from({ length: 300 }, (_, i) => `d${line}x${i}.com`).join("/")}/]${A}`
   );
   assert.ok(tooManyDomains.every((l) => l.length <= DOMAIN_UPSTREAM_LIMITS.maxLineLength));
   r = await v(tooManyDomains);
   assert.ok(!r.ok && /too many domains/.test((r as any).error));
-  console.log("  ✓ settings API validation: syntax, SSRF, limits, normalization");
+
+  // Limits: built-in 100 lines / 200 domains / 5 upstreams, overridable with DOMAIN_UPSTREAMS_MAX_* (strings from the env).
+  assert.deepStrictEqual(
+    { l: DOMAIN_UPSTREAM_LIMITS.maxLines, d: DOMAIN_UPSTREAM_LIMITS.maxDomains, u: DOMAIN_UPSTREAM_LIMITS.maxUpstreams },
+    { l: 100, d: 200, u: 5 }
+  );
+  assert.deepStrictEqual(getDomainUpstreamLimits({}), getDomainUpstreamLimits(undefined));
+  assert.strictEqual(getDomainUpstreamLimits({}).maxLines, 100);
+  const custom = getDomainUpstreamLimits({
+    DOMAIN_UPSTREAMS_MAX_LINES: "3",
+    DOMAIN_UPSTREAMS_MAX_DOMAINS: 7,
+    DOMAIN_UPSTREAMS_MAX_UPSTREAMS: "2",
+  });
+  assert.deepStrictEqual([custom.maxLines, custom.maxDomains, custom.maxUpstreams], [3, 7, 2]);
+  for (const bad of ["", "abc", "0", "-5", "NaN"]) {
+    assert.strictEqual(getDomainUpstreamLimits({ DOMAIN_UPSTREAMS_MAX_LINES: bad }).maxLines, 100, `invalid "${bad}" falls back`);
+  }
+  assert.strictEqual(getDomainUpstreamLimits({ DOMAIN_UPSTREAMS_MAX_LINE_LENGTH: "50" }).maxLineLength, 50);
+  assert.strictEqual(getDomainUpstreamLimits({}).maxLineLength, DOMAIN_UPSTREAM_LIMITS.maxLineLength);
+  r = await v([`[/x.com/]${A}`, `# ${"c".repeat(60)}`], {}, { DOMAIN_UPSTREAMS_MAX_LINE_LENGTH: "50" });
+  assert.ok(!r.ok && /line 2 is too long \(max 50 characters\)/.test((r as any).error), "env lowers the line length limit");
+  r = await v(["", "", "", ""], {}, { DOMAIN_UPSTREAMS_MAX_LINES: "3" });
+  assert.ok(!r.ok && /too many lines \(max 3\)/.test((r as any).error), "env lowers the line limit");
+  r = await v([`[/a.com/b.com/c.com/]${A}`], {}, { DOMAIN_UPSTREAMS_MAX_DOMAINS: "2" });
+  assert.ok(!r.ok && /too many domains \(max 2\)/.test((r as any).error), "env lowers the domain limit");
+  r = await v([`[/a.com/]${A}`, `[/b.com/]${B}`], {}, { DOMAIN_UPSTREAMS_MAX_UPSTREAMS: "1" });
+  assert.ok(!r.ok && /different upstreams \(max 1\)/.test((r as any).error), "env lowers the upstream limit");
+  console.log("  ✓ settings API validation: syntax, SSRF, limits (env-configurable), normalization");
 }
 
 async function main() {

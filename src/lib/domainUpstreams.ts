@@ -22,16 +22,51 @@
  * The matcher is pure and allocation-free per query (Map lookups, O(labels)).
  */
 
-/** Hard limits, enforced by the settings API so a profile's settings JSON stays small. */
+/**
+ * Built-in limits, enforced by the settings API so a profile's settings JSON stays small.
+ * Operators can change them with DOMAIN_UPSTREAMS_MAX_LINES / _MAX_LINE_LENGTH / _MAX_DOMAINS / _MAX_UPSTREAMS (see getDomainUpstreamLimits).
+ */
 export const DOMAIN_UPSTREAM_LIMITS = {
   /** Total lines, comments and blank lines included. */
-  maxLines: 1000,
+  maxLines: 100,
+  /** Characters per line (comments included), so a single huge line cannot bypass the other limits. */
   maxLineLength: 4096,
-  /** Total domains over all rules. */
-  maxDomains: 2000,
+  /** Total domains over all rules (`[/a.com/b.com/]` is 2, `*.a.com` is 1). */
+  maxDomains: 200,
   /** Distinct upstream URLs (each one is SSRF-checked and probed when it is new). */
-  maxUpstreams: 20,
+  maxUpstreams: 5,
 } as const;
+
+export interface DomainUpstreamLimits {
+  maxLines: number;
+  maxLineLength: number;
+  maxDomains: number;
+  maxUpstreams: number;
+}
+
+export interface DomainUpstreamLimitsEnv {
+  DOMAIN_UPSTREAMS_MAX_LINES?: string | number;
+  DOMAIN_UPSTREAMS_MAX_LINE_LENGTH?: string | number;
+  DOMAIN_UPSTREAMS_MAX_DOMAINS?: string | number;
+  DOMAIN_UPSTREAMS_MAX_UPSTREAMS?: string | number;
+}
+
+/** A limit from the environment: a whole number >= 1, otherwise the built-in default. */
+function limitFromEnv(value: unknown, fallback: number): number {
+  if (value === undefined || value === null || value === "") return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+}
+
+/** Effective limits: the built-in defaults, overridden by the DOMAIN_UPSTREAMS_MAX_* environment variables. */
+export function getDomainUpstreamLimits(env?: DomainUpstreamLimitsEnv | null): DomainUpstreamLimits {
+  return {
+    maxLines: limitFromEnv(env?.DOMAIN_UPSTREAMS_MAX_LINES, DOMAIN_UPSTREAM_LIMITS.maxLines),
+    maxLineLength: limitFromEnv(env?.DOMAIN_UPSTREAMS_MAX_LINE_LENGTH, DOMAIN_UPSTREAM_LIMITS.maxLineLength),
+    maxDomains: limitFromEnv(env?.DOMAIN_UPSTREAMS_MAX_DOMAINS, DOMAIN_UPSTREAM_LIMITS.maxDomains),
+    maxUpstreams: limitFromEnv(env?.DOMAIN_UPSTREAMS_MAX_UPSTREAMS, DOMAIN_UPSTREAM_LIMITS.maxUpstreams),
+  };
+}
 
 /** Same schemes a user may type for the main upstream: DoH and DoT (RFC 7858). */
 const UPSTREAM_SCHEME = /^(https|tls|dot):\/\//;

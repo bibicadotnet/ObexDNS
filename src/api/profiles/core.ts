@@ -13,7 +13,7 @@ import { getDefaultUpstreamUrl, getDefaultProfileFilterUrls, getPresetUpstreams 
 import { syncAllListsForProfile } from "../../utils/sync";
 import { validateEcsSettings } from "../../utils/ecsSubnet";
 import { probeUpstream } from "../../pipeline/resolver/probe";
-import { parseDomainUpstreamLines, DOMAIN_UPSTREAM_LIMITS } from "../../lib/domainUpstreams";
+import { parseDomainUpstreamLines, getDomainUpstreamLimits, type DomainUpstreamLimitsEnv } from "../../lib/domainUpstreams";
 import { AccessPointModel } from "../../models/accessPoint";
 import { profileKeyMemoryMap } from "../../pipeline/cache";
 import { cacheUtils } from "../../utils/cache";
@@ -30,13 +30,15 @@ const UPSTREAM_FORMAT_ERROR = "Invalid upstream URL format. Only DoH (https://) 
  * Syntax errors are reported per line (one per row of the message, at most 8). Every distinct upstream
  * is SSRF-checked, and upstreams that are new (not already used by the stored rules or as the stored
  * main upstream) are probed with a real DNS query before the settings are saved.
+ * The limits come from the DOMAIN_UPSTREAMS_MAX_* environment variables (built-in defaults when unset).
  */
 export async function validateDomainUpstreamSettings(
   raw: unknown,
-  previousSettings: Partial<ProfileSettings>
+  previousSettings: Partial<ProfileSettings>,
+  env?: DomainUpstreamLimitsEnv | null
 ): Promise<{ ok: true; lines: string[] } | { ok: false; error: string }> {
   const fail = (error: string) => ({ ok: false as const, error });
-  const limits = DOMAIN_UPSTREAM_LIMITS;
+  const limits = getDomainUpstreamLimits(env);
 
   if (raw === null) raw = [];
   if (!Array.isArray(raw)) return fail("Domain upstreams must be a list of lines.");
@@ -503,7 +505,7 @@ export async function handleProfilesCoreRequest(
       }
     } else if (JSON.stringify(newSettings.domain_upstreams) !== JSON.stringify(oldSettingsParsed.domain_upstreams)) {
       // Unchanged rules (every other settings card re-sends them) skip the SSRF DNS lookups and probes.
-      const checked = await validateDomainUpstreamSettings(newSettings.domain_upstreams, oldSettingsParsed);
+      const checked = await validateDomainUpstreamSettings(newSettings.domain_upstreams, oldSettingsParsed, env);
       if (!checked.ok) {
         return new Response(checked.error, { status: 400 });
       }
