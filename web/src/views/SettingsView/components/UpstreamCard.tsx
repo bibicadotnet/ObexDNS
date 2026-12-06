@@ -4,13 +4,16 @@ import { Server } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {  ProfileSettings  } from "../types";
 import { usePresetUpstreams } from "../hooks";
+import { DomainUpstreamsSection } from "./DomainUpstreamsSection";
 
 export interface UpstreamCardProps {
   settings: ProfileSettings;
   setSettings: (settings: ProfileSettings) => void;
+  /** Saves the Domain Upstreams rules; rejects with the server's validation message. */
+  onSaveDomainUpstreams: (lines: string[]) => Promise<void>;
 }
 
-export const UpstreamCard: React.FC<UpstreamCardProps> = ({ settings, setSettings }) => {
+export const UpstreamCard: React.FC<UpstreamCardProps> = ({ settings, setSettings, onSaveDomainUpstreams }) => {
   const { t } = useTranslation();
   const PRESET_UPSTREAMS = usePresetUpstreams();
 
@@ -88,6 +91,7 @@ export const UpstreamCard: React.FC<UpstreamCardProps> = ({ settings, setSetting
         />
       </FormGroup>
       <p className="text-xs opacity-60">{t("settings.upstreamDesc")}</p>
+      <DomainUpstreamsSection settings={settings} onSave={onSaveDomainUpstreams} />
     </Card>
   );
 };

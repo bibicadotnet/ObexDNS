@@ -13,6 +13,7 @@ import { getDefaultUpstreamUrl, getDefaultProfileFilterUrls, getPresetUpstreams 
 import { syncAllListsForProfile } from "../../utils/sync";
 import { validateEcsSettings } from "../../utils/ecsSubnet";
 import { probeUpstream } from "../../pipeline/resolver/probe";
+import { parseDomainUpstreamLines, DOMAIN_UPSTREAM_LIMITS } from "../../lib/domainUpstreams";
 import { AccessPointModel } from "../../models/accessPoint";
 import { profileKeyMemoryMap } from "../../pipeline/cache";
 import { cacheUtils } from "../../utils/cache";
@@ -22,6 +23,74 @@ import { envNumber } from "../../utils/envNumber";
 /** Schemes a user may type as upstream: DoH (https://) and DoT (tls:// or dot://, RFC 7858). */
 const USER_UPSTREAM_SCHEME = /^(https|tls|dot):\/\//;
 const UPSTREAM_FORMAT_ERROR = "Invalid upstream URL format. Only DoH (https://) and DoT (tls://) are supported.";
+
+/**
+ * Validates and normalizes the Domain Upstreams lines of a settings update.
+ *
+ * Syntax errors are reported per line (one per row of the message, at most 8). Every distinct upstream
+ * is SSRF-checked, and upstreams that are new (not already used by the stored rules or as the stored
+ * main upstream) are probed with a real DNS query before the settings are saved.
+ */
+export async function validateDomainUpstreamSettings(
+  raw: unknown,
+  previousSettings: Partial<ProfileSettings>
+): Promise<{ ok: true; lines: string[] } | { ok: false; error: string }> {
+  const fail = (error: string) => ({ ok: false as const, error });
+  const limits = DOMAIN_UPSTREAM_LIMITS;
+
+  if (raw === null) raw = [];
+  if (!Array.isArray(raw)) return fail("Domain upstreams must be a list of lines.");
+  if (raw.length > limits.maxLines) return fail(`Domain upstreams: too many lines (max ${limits.maxLines}).`);
+
+  const lines: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (typeof entry !== 'string') return fail(`Domain upstreams: line ${i + 1} is not text.`);
+    const trimmed = entry.trim();
+    if (trimmed.length > limits.maxLineLength) {
+      return fail(`Domain upstreams: line ${i + 1} is too long (max ${limits.maxLineLength} characters).`);
+    }
+    lines.push(trimmed);
+  }
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+
+  const parsed = parseDomainUpstreamLines(lines);
+  if (parsed.errors.length > 0) {
+    const shown = parsed.errors.slice(0, 8).map((e) => `Line ${e.line}: ${e.message}`);
+    if (parsed.errors.length > shown.length) shown.push(`...and ${parsed.errors.length - shown.length} more.`);
+    return fail(shown.join('\n'));
+  }
+  if (parsed.domainCount > limits.maxDomains) {
+    return fail(`Domain upstreams: too many domains (max ${limits.maxDomains}).`);
+  }
+  if (parsed.upstreams.length > limits.maxUpstreams) {
+    return fail(`Domain upstreams: too many different upstreams (max ${limits.maxUpstreams}).`);
+  }
+
+  // SSRF guard (private networks, localhost, DNS-resolved private IPs) for every distinct upstream.
+  const safety = await Promise.all(parsed.upstreams.map((url) => isSafeUrlWithDnsCheck(url)));
+  const unsafe = parsed.upstreams.find((_, i) => !safety[i]);
+  if (unsafe) {
+    return fail(`Invalid upstream "${unsafe}". Private networks and localhosts are not allowed.`);
+  }
+
+  // Probe only what is new: unrelated saves must keep working while an old upstream is temporarily down.
+  const alreadyVerified = new Set<string>(parseDomainUpstreamLines(
+    Array.isArray(previousSettings.domain_upstreams)
+      ? previousSettings.domain_upstreams.filter((l): l is string => typeof l === 'string')
+      : []
+  ).upstreams);
+  if (Array.isArray(previousSettings.upstream) && previousSettings.upstream[0]) {
+    alreadyVerified.add(previousSettings.upstream[0]);
+  }
+  const toProbe = parsed.upstreams.filter((url) => !alreadyVerified.has(url));
+  const probes = await Promise.all(toProbe.map(async (url) => ({ url, result: await probeUpstream(url) })));
+  for (const { url, result } of probes) {
+    if (!result.ok) return fail(`Upstream verification failed for ${url}: ${result.error}`);
+  }
+
+  return { ok: true, lines };
+}
 
 /**
  * Helper to clamp profile settings to effective user role limits before returning to client.
@@ -424,6 +493,21 @@ export async function handleProfilesCoreRequest(
           return new Response(`Upstream verification failed: ${probe.error}`, { status: 400 });
         }
       }
+    }
+
+    // Domain Upstreams (per-domain upstream rules). Omitted = keep the stored rules, so a client that
+    // does not know about this field cannot wipe them; send [] to clear.
+    if (newSettings.domain_upstreams === undefined) {
+      if (Array.isArray(oldSettingsParsed.domain_upstreams) && oldSettingsParsed.domain_upstreams.length > 0) {
+        newSettings.domain_upstreams = oldSettingsParsed.domain_upstreams;
+      }
+    } else if (JSON.stringify(newSettings.domain_upstreams) !== JSON.stringify(oldSettingsParsed.domain_upstreams)) {
+      // Unchanged rules (every other settings card re-sends them) skip the SSRF DNS lookups and probes.
+      const checked = await validateDomainUpstreamSettings(newSettings.domain_upstreams, oldSettingsParsed);
+      if (!checked.ok) {
+        return new Response(checked.error, { status: 400 });
+      }
+      newSettings.domain_upstreams = checked.lines;
     }
 
     // EDNS Client Subnet: reject malformed / empty custom subnets, append default prefix to bare IPs.

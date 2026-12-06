@@ -4,6 +4,8 @@ import type { UserInfo } from "../../types/auth";
 
 export interface ProfileSettings {
   upstream: string[]; // DoH URLs (https://), DoT (tls://) or Classic DNS
+  /** Domain Upstreams: one AdGuard-style rule per line, e.g. `[/netflix.com/]tls://1.1.1.1`. */
+  domain_upstreams?: string[];
   ecs: {
     enabled: boolean;
     use_client_ip: boolean;

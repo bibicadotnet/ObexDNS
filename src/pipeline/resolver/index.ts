@@ -11,6 +11,7 @@ import { processBestEffortEch } from "./ech";
 import { handleBlockOrRedirect } from "./block";
 import { recordSuccessAndCache, recordFailure } from "./observability";
 import { getDefaultUpstreamUrl } from "../../constants/presets";
+import { selectDomainUpstream } from "../../lib/domainUpstreams";
 
 export * from "./types";
 export * from "./transport";
@@ -51,8 +52,12 @@ export const pipelineResolver = {
     action: "PASS",
     reason?: string
   ): Promise<ResolutionResult> {
+    // Domain Upstreams: a matching rule overrides the profile's default upstream for this name.
+    // The result is deterministic per (name, type), so the DNS cache key does not need to change.
     const configuredUpstreamUrl =
-      settings.upstream[0] || getDefaultUpstreamUrl(context.env);
+      selectDomainUpstream(settings.domain_upstreams, query.name, query.type) ||
+      settings.upstream[0] ||
+      getDefaultUpstreamUrl(context.env);
 
     if (!isSafeUrl(configuredUpstreamUrl)) {
       return {

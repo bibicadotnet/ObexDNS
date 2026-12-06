@@ -250,6 +250,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ profileId, toasterRe
     [profileId, debouncedSave, saveSettings, toasterRef, t],
   );
 
+  /**
+   * Saves the Domain Upstreams rules right away (the dialog has its own Save button) and rejects with the
+   * server's validation message so the dialog can show it next to the text. Any queued debounced save is
+   * folded into this request: it carries the whole current settings object, and a stale debounced PATCH
+   * landing afterwards would otherwise overwrite the rules.
+   */
+  const saveDomainUpstreams = useCallback(async (lines: string[]) => {
+    if (!settings) return;
+    const hadPendingSave = debounceTimer.current !== null;
+    if (debounceTimer.current) {
+      clearTimeout(debounceTimer.current);
+      debounceTimer.current = null;
+    }
+    const next: ProfileSettings = { ...settings, domain_upstreams: lines };
+    const currentSeq = ++saveSeqRef.current;
+    // New upstreams are verified with a real DNS query on the server, which can take several seconds.
+    setSavingStatus("verifying");
+    try {
+      await executeWithTimeout(updateProfileSettings(profileId, next as any), 30000);
+      setSettings(next);
+      lastConfirmedSettingsRef.current = cloneSettings(next);
+      toasterRef?.current?.show({
+        message: t("common.saveSuccess", "Saved successfully"),
+        intent: Intent.SUCCESS,
+        icon: "tick",
+      });
+    } catch (e) {
+      // The dropped debounced save was never sent: queue it again so that change is not lost.
+      if (hadPendingSave) debouncedSave(settings);
+      throw e;
+    } finally {
+      if (currentSeq === saveSeqRef.current) setSavingStatus(false);
+    }
+  }, [settings, profileId, debouncedSave, toasterRef, t]);
+
   const handleDnsTest = async () => {
     if (!testInput.domain) return;
     setTesting(true);
@@ -356,9 +391,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ profileId, toasterRe
         exportProfile={exportProfile}
       />
 
-      {/* Row 1: Upstream + ECH, row 2: ECS + LogRetention. Cards in a row are stretched to the same height. */}
+      {/* Row 1: Upstream (with its Domain Upstreams button) + ECH, row 2: ECS + LogRetention. Cards in a row are stretched to the same height. */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-        <UpstreamCard settings={settings} setSettings={handleSettingsChange} />
+        <UpstreamCard
+          settings={settings}
+          setSettings={handleSettingsChange}
+          onSaveDomainUpstreams={saveDomainUpstreams}
+        />
         <BestEffortEchCard settings={settings} setSettings={handleSettingsChange} />
         <AdvancedEcsCard settings={settings} setSettings={handleSettingsChange} />
         <LogRetentionCard
