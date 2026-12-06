@@ -291,9 +291,8 @@ DEFAULT_LOG_RETENTION_DAYS=7
 NORMAL_USER_MAX_LOG_RETENTION_DAYS=7
 NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS=0
 
-# Hard cap on log row count per profile. Acts as a circuit-breaker when write
-# rate temporarily exceeds cleanup rate (e.g. high-traffic profiles).
-MAX_LOGS_PER_PROFILE=500000
+# Hard cap on log row count per profile. Keeps recent Query Logs bounded while Analytics rollups remain intact.
+MAX_LOGS_PER_PROFILE=10000
 
 # UI & Branding Customization / Tùy biến giao diện và thương hiệu
 # APP_NAME="DNS Worker"

@@ -256,7 +256,7 @@ export function getServerfullConfig(cliArgs?: ServerfullCliArgs): { config: Serv
       ? Number(process.env.NORMAL_USER_MAX_LOG_RETENTION_DAYS)
       : 1,
     NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS: process.env.NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS || 0,
-    MAX_LOGS_PER_PROFILE: process.env.MAX_LOGS_PER_PROFILE || 500000,
+    MAX_LOGS_PER_PROFILE: process.env.MAX_LOGS_PER_PROFILE || 10000,
     // Local disk has no write quota, so cleanup runs often and in large batches (D1/Workers keep 3600s / 1000 / 20000).
     CLEANUP_INTERVAL_SEC: process.env.CLEANUP_INTERVAL_SEC || 600,
     LOG_CLEANUP_CHUNK_SIZE: process.env.LOG_CLEANUP_CHUNK_SIZE !== undefined && process.env.LOG_CLEANUP_CHUNK_SIZE !== ''
