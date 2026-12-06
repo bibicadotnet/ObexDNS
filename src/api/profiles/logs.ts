@@ -15,7 +15,26 @@ import { fetchGeoIP, isLocalGeoReady } from "../../utils/geoip";
 import { isIPv4, isIPv6 } from "../../utils/cidr";
 import { isPublicInternetIP } from "../../utils/validator";
 import { serializeSlimDestGeo } from "../../utils/destGeoSerialize";
+import { yieldToEventLoop } from "../../utils/yieldToEventLoop";
 import { isServerClientIp, maskLogEntryForServerLocation, resolveServerIdentity } from "../../utils/serverIdentity";
+
+/**
+ * Rows written with a local mmdb carry no `dest_geoip`: rebuilds it from the first public IP of the answer, the
+ * same slim JSON that was stored before. `cache` (IP -> JSON) spares repeated lookups within one request.
+ */
+export async function rebuildDestGeo(answer: string | null | undefined, cache: Map<string, string>): Promise<string> {
+  if (!answer) return "";
+  const destIp = answer
+    .split(",")
+    .map((part) => part.trim())
+    .find((part) => (isIPv4(part) || isIPv6(part)) && isPublicInternetIP(part));
+  if (!destIp) return "";
+  const hit = cache.get(destIp);
+  if (hit !== undefined) return hit;
+  const slim = serializeSlimDestGeo(await fetchGeoIP(destIp).catch(() => null));
+  cache.set(destIp, slim);
+  return slim;
+}
 
 /** Bounds of one windowed scan step of the Query Logs list (seconds); the client grows the window from 5 min to 1 h. */
 const MIN_SCAN_WINDOW_SEC = 60;
@@ -165,6 +184,17 @@ export async function handleProfileLogsAndAnalyticsRequest(
           reason,
           export: true
         }));
+        if (isLocalGeoReady()) {
+          const geoCache = new Map<string, string>();
+          for (let i = 0; i < results.length; i++) {
+            const row = results[i];
+            if (!row.dest_geoip) {
+              const slim = await rebuildDestGeo(row.answer, geoCache);
+              if (slim) row.dest_geoip = slim;
+            }
+            if (i % 250 === 249) await yieldToEventLoop();
+          }
+        }
         const masked = serverIdentity
           ? results.map((row) => maskLogEntryForServerLocation(row, serverIdentity))
           : results;
@@ -195,17 +225,9 @@ export async function handleProfileLogsAndAnalyticsRequest(
           enrichedDetail = { ...logDetail, client_geoip: JSON.stringify(clientGeo) };
         }
       }
-      // Rows written with a local mmdb carry no dest_geoip: rebuild it from the first public IP of the answer.
-      if (isLocalGeoReady() && !enrichedDetail.dest_geoip && enrichedDetail.answer) {
-        const destIp = enrichedDetail.answer
-          .split(",")
-          .map((part) => part.trim())
-          .find((part) => (isIPv4(part) || isIPv6(part)) && isPublicInternetIP(part));
-        if (destIp) {
-          const destGeo = await fetchGeoIP(destIp).catch(() => null);
-          const slim = serializeSlimDestGeo(destGeo);
-          if (slim) enrichedDetail = { ...enrichedDetail, dest_geoip: slim };
-        }
+      if (isLocalGeoReady() && !enrichedDetail.dest_geoip) {
+        const slim = await rebuildDestGeo(enrichedDetail.answer, new Map());
+        if (slim) enrichedDetail = { ...enrichedDetail, dest_geoip: slim };
       }
       const responseDetail = serverIdentity
         ? maskLogEntryForServerLocation(enrichedDetail, serverIdentity)

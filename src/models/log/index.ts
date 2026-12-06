@@ -45,6 +45,10 @@ export class LogModel {
     return this.core.createInsertStatement(log);
   }
 
+  createUpstreamStatements(logs: ResolutionLog[]): D1PreparedStatement[] {
+    return this.core.createUpstreamStatements(logs);
+  }
+
   async insert(log: ResolutionLog): Promise<boolean> {
     return this.core.insert(log);
   }

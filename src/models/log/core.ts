@@ -7,6 +7,9 @@ import { rowRollupsReady } from "./aggregation";
 
 let logSeqCounter = 0;
 
+/** A `logs.upstream` value written since migration 0076: the id of a `log_upstreams` row (older rows hold the URL). */
+const UPSTREAM_ID = /^[0-9]+$/;
+
 /**
  * Generates a unique, monotonically increasing 64-bit safe integer ID for log records.
  * Fits within JavaScript Number.MAX_SAFE_INTEGER (9,007,199,254,740,991) and is valid until year 2255.
@@ -88,8 +91,10 @@ export class LogCoreModel {
    */
   createInsertStatement(log: ResolutionLog): D1PreparedStatement {
     const logId = log.id ?? generateLogId();
+    // The upstream is stored as the id of its `log_upstreams` row (see createUpstreamStatements, which must run
+    // before this statement in the same batch). The URL itself is the fallback if the row is somehow missing.
     return this.db.prepare(
-      "INSERT INTO logs (profile_id, timestamp, id, access_point_id, client_ip, geo_country, domain, record_type, action, reason, answer, dest_geoip, ecs, upstream, latency, dest_country_code, dest_country, dest_isp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO logs (profile_id, timestamp, id, access_point_id, client_ip, geo_country, domain, record_type, action, reason, answer, dest_geoip, ecs, upstream, latency, dest_country_code, dest_country, dest_isp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT id FROM log_upstreams WHERE url = ?), ?), ?, ?, ?, ?)"
     ).bind(
       log.profile_id,
       log.timestamp,
@@ -105,6 +110,7 @@ export class LogCoreModel {
       log.dest_geoip || null,
       log.ecs || null,
       log.upstream || null,
+      log.upstream || null,
       log.latency || null,
       log.dest_country_code || null,
       log.dest_country || null,
@@ -119,8 +125,49 @@ export class LogCoreModel {
    * @returns Promise resolving to true if inserted successfully.
    */
   async insert(log: ResolutionLog): Promise<boolean> {
-    const result = await this.createInsertStatement(log).run();
-    return result.success;
+    const results = await this.db.batch([
+      ...this.createUpstreamStatements([log]),
+      this.createInsertStatement(log)
+    ]);
+    return results[results.length - 1].success;
+  }
+
+  /**
+   * One `INSERT OR IGNORE` per distinct upstream URL of the given logs, to be run in the same batch before the
+   * log inserts so that their subselect finds the id. An existing URL is only an index probe, not a write.
+   */
+  createUpstreamStatements(logs: ResolutionLog[]): D1PreparedStatement[] {
+    const urls = new Set<string>();
+    for (const log of logs) if (log.upstream) urls.add(log.upstream);
+    return [...urls].map((url) => this.db.prepare("INSERT OR IGNORE INTO log_upstreams (url) VALUES (?)").bind(url));
+  }
+
+  /**
+   * Replaces upstream ids by their URL, in place. Values that are not an id (rows written before migration 0076)
+   * are left alone. A missing table or row only leaves the id as it is: a log is never refused for it.
+   */
+  private async expandUpstreams(rows: { upstream?: string | null }[]): Promise<void> {
+    const ids = new Set<number>();
+    for (const row of rows) if (row.upstream && UPSTREAM_ID.test(row.upstream)) ids.add(Number(row.upstream));
+    if (ids.size === 0) return;
+    const urls = new Map<string, string>();
+    try {
+      const list = [...ids];
+      for (let i = 0; i < list.length; i += 100) {
+        const chunk = list.slice(i, i + 100);
+        const { results } = await this.db
+          .prepare(`SELECT id, url FROM log_upstreams WHERE id IN (${chunk.map(() => "?").join(",")})`)
+          .bind(...chunk)
+          .all<{ id: number; url: string }>();
+        for (const r of results) urls.set(String(r.id), r.url);
+      }
+    } catch {
+      return;
+    }
+    for (const row of rows) {
+      const url = row.upstream ? urls.get(row.upstream) : undefined;
+      if (url) row.upstream = url;
+    }
   }
 
   /**
@@ -230,6 +277,7 @@ export class LogCoreModel {
       const hinted = queryStr.replace(/FROM logs l\b/, `FROM logs l INDEXED BY ${hintIndex}`);
       try {
         const { results } = await this.db.prepare(hinted).bind(...params).all<ResolutionLog>();
+        if (options.export) await this.expandUpstreams(results);
         return results;
       } catch (err) {
         if (!/no such index|no query solution/i.test(String((err as Error)?.message ?? err))) throw err;
@@ -237,6 +285,7 @@ export class LogCoreModel {
     }
 
     const { results } = await this.db.prepare(queryStr).bind(...params).all<ResolutionLog>();
+    if (options.export) await this.expandUpstreams(results);
     return results;
   }
 
@@ -301,8 +350,9 @@ export class LogCoreModel {
    * @returns Detailed log entry or null if not found.
    */
   async getLog(profileId: string, logId: number, timestamp?: number): Promise<ResolutionLog | null> {
+    let row: ResolutionLog | null;
     if (timestamp !== undefined && !isNaN(timestamp)) {
-      return await this.db.prepare(`
+      row = await this.db.prepare(`
         SELECT l.*, p.name as profile_name, ap.name as access_point_name
         FROM logs l 
         JOIN profiles p ON l.profile_id = p.id 
@@ -311,18 +361,20 @@ export class LogCoreModel {
       `)
         .bind(profileId, timestamp, logId)
         .first<ResolutionLog | null>();
+    } else {
+      row = await this.db.prepare(`
+        SELECT l.*, p.name as profile_name, ap.name as access_point_name
+        FROM logs l 
+        JOIN profiles p ON l.profile_id = p.id 
+        LEFT JOIN access_points ap ON l.access_point_id = ap.id
+        WHERE l.profile_id = ? AND l.id = ?
+        LIMIT 1
+      `)
+        .bind(profileId, logId)
+        .first<ResolutionLog | null>();
     }
-
-    return await this.db.prepare(`
-      SELECT l.*, p.name as profile_name, ap.name as access_point_name
-      FROM logs l 
-      JOIN profiles p ON l.profile_id = p.id 
-      LEFT JOIN access_points ap ON l.access_point_id = ap.id
-      WHERE l.profile_id = ? AND l.id = ?
-      LIMIT 1
-    `)
-      .bind(profileId, logId)
-      .first<ResolutionLog | null>();
+    if (row) await this.expandUpstreams([row]);
+    return row;
   }
 
   /**

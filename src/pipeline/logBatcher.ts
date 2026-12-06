@@ -269,6 +269,8 @@ export async function flushLogBatch(env: Env, ctx?: ExecutionContext): Promise<v
       statements.push(...rollupStatements);
     }
 
+    // Upstream URLs go into their dictionary table first: the log rows store only the id.
+    statements.push(...logModel.createUpstreamStatements(logsToFlush));
     for (const log of logsToFlush) {
       statements.push(logModel.createInsertStatement(log));
     }
