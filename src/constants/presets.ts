@@ -39,8 +39,8 @@ export const DEFAULT_PRESET_UPSTREAMS: readonly PresetUpstream[] = [
  * Built-in default preset blocklists and external filters.
  */
 export const DEFAULT_PRESET_EXTERNAL_FILTERS: readonly PresetFilter[] = [
-  { label: 'Blocklist (ABPVN + AdGuard DNS + 1Hosts Lite)', url: 'https://lists.bibica.net/blocklists.txt' },
-  { label: 'Whitelist (ShadowWhisperer)', url: 'https://lists.bibica.net/whitelist.txt' },
+  { label: 'Blocklist ABPVN, AdGuard DNS, 1Hosts Lite', url: 'https://lists.bibica.net/blocklists.txt' },
+  { label: 'Whitelist', url: 'https://lists.bibica.net/whitelist.txt' },
   { label: 'DNS Rewrites', url: 'https://lists.bibica.net/rewrites.txt' },
   { label: 'HaGeZi Multi LIGHT: Basic protection (ads, trackers, telemetry)', url: 'https://lists.bibica.net/hagezi_light.txt' },
   { label: 'HaGeZi Multi NORMAL: All-round protection', url: 'https://lists.bibica.net/hagezi_multi.txt' },

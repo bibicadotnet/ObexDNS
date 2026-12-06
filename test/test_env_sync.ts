@@ -61,7 +61,7 @@ const K = (i: number) => keyed[i].keys[0];
 {
   const base = without(TEMPLATE, [K(20), K(21)]);
   let user = base.replace("SERVERFULL_HTTP_PORT=80", "SERVERFULL_HTTP_PORT=8080");
-  user = user.replace("# CERTBOT_DOMAINS=user.bibica.net,dns.bibica.net,doh.bibica.net", "CERTBOT_DOMAINS=a.example.com");
+  user = user.replace("# CERTBOT_DOMAINS=user.example.com,doh.example.com", "CERTBOT_DOMAINS=a.example.com");
   user += "\n# my own note\nMY_CUSTOM_KEY=hello\n";
   const r = mergeEnv(user, TEMPLATE);
   assert.deepStrictEqual([...r.added].sort(), [K(20), K(21)].sort());
@@ -69,7 +69,7 @@ const K = (i: number) => keyed[i].keys[0];
   assert.ok(r.text.includes("\nCERTBOT_DOMAINS=a.example.com\n") && !r.text.includes("# CERTBOT_DOMAINS="), "uncommented option kept");
   assert.ok(r.text.endsWith("# my own note\nMY_CUSTOM_KEY=hello\n"), "custom keys / comments kept");
   const expected = TEMPLATE.replace("SERVERFULL_HTTP_PORT=80", "SERVERFULL_HTTP_PORT=8080")
-    .replace("# CERTBOT_DOMAINS=user.bibica.net,dns.bibica.net,doh.bibica.net", "CERTBOT_DOMAINS=a.example.com") +
+    .replace("# CERTBOT_DOMAINS=user.example.com,doh.example.com", "CERTBOT_DOMAINS=a.example.com") +
     "\n# my own note\nMY_CUSTOM_KEY=hello\n";
   assert.strictEqual(r.text, expected, "only the new settings differ from the user's file");
 
