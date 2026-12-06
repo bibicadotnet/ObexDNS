@@ -12,7 +12,9 @@ import { effectiveLogRetentionDays, resolveCustomRange, retentionThreshold, role
 import { envNumber } from "../../utils/envNumber";
 import { checkRefreshCooldown, refreshCooldownResponse } from "../../utils/refreshCooldown";
 import { fetchGeoIP, isLocalGeoReady } from "../../utils/geoip";
+import { isIPv4, isIPv6 } from "../../utils/cidr";
 import { isPublicInternetIP } from "../../utils/validator";
+import { serializeSlimDestGeo } from "../../utils/destGeoSerialize";
 import { isServerClientIp, maskLogEntryForServerLocation, resolveServerIdentity } from "../../utils/serverIdentity";
 
 /** Bounds of one windowed scan step of the Query Logs list (seconds); the client grows the window from 5 min to 1 h. */
@@ -191,6 +193,18 @@ export async function handleProfileLogsAndAnalyticsRequest(
         const clientGeo = await fetchGeoIP(logDetail.client_ip).catch(() => null);
         if (clientGeo) {
           enrichedDetail = { ...logDetail, client_geoip: JSON.stringify(clientGeo) };
+        }
+      }
+      // Rows written with a local mmdb carry no dest_geoip: rebuild it from the first public IP of the answer.
+      if (isLocalGeoReady() && !enrichedDetail.dest_geoip && enrichedDetail.answer) {
+        const destIp = enrichedDetail.answer
+          .split(",")
+          .map((part) => part.trim())
+          .find((part) => (isIPv4(part) || isIPv6(part)) && isPublicInternetIP(part));
+        if (destIp) {
+          const destGeo = await fetchGeoIP(destIp).catch(() => null);
+          const slim = serializeSlimDestGeo(destGeo);
+          if (slim) enrichedDetail = { ...enrichedDetail, dest_geoip: slim };
         }
       }
       const responseDetail = serverIdentity
