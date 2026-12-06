@@ -577,9 +577,9 @@ SERVERFULL_HTTPS_PORT=443
 # Mức trần số ngày lưu log cho tài khoản người dùng thông thường (mặc định: 1 ngày).
 # NORMAL_USER_MAX_LOG_RETENTION_DAYS=1
 
-# Default log retention days applied to newly created regular user profiles (default: 1).
-# Số ngày lưu log mặc định khi tạo mới profile cho người dùng thường (mặc định: 1 ngày).
-# NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS=1
+# Default log retention days applied to newly created regular user profiles (default: 0, 0 = disable logging).
+# Số ngày lưu log mặc định khi tạo mới profile cho người dùng thường (mặc định: 0, 0 = tắt ghi log).
+# NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS=0
 
 # Hard cap on stored log rows per profile on SQLite to prevent disk fill-up (default: 500000, 0 = no cap).
 # Số dòng log tối đa lưu cho mỗi profile trong SQLite để chống đầy ổ cứng (mặc định: 500000, 0 = không giới hạn).

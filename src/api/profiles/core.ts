@@ -3,7 +3,7 @@ import { ProfileModel } from "../../models/profile";
 import { ListModel } from "../../models/list";
 import { LogModel } from "../../models/log";
 import { generateId } from "../../lib/auth";
-import { isSafeUrl, isSafeUrlWithDnsCheck, isPublicInternetIP } from "../../utils/validator";
+import { isSafeUrlWithDnsCheck, isPublicInternetIP } from "../../utils/validator";
 import { buildDNSQuery, parseDNSAnswer } from "../../utils/dns";
 import { resolveClientGeoCountry, fetchGeoIP } from "../../utils/geoip";
 import { buildServerLocationGeoPayload, isServerClientIp, isServerDestination, resolveServerIdentity } from "../../utils/serverIdentity";
@@ -19,6 +19,7 @@ import { profileKeyMemoryMap } from "../../pipeline/cache";
 import { cacheUtils } from "../../utils/cache";
 import { isServerfullEnv } from "../../utils/serverfullEnv";
 import { envNumber } from "../../utils/envNumber";
+import { resolveDefaultLogRetentionDays } from "../../utils/logRange";
 
 /** Schemes a user may type as upstream: DoH (https://) and DoT (tls:// or dot://, RFC 7858). */
 const USER_UPSTREAM_SCHEME = /^(https|tls|dot):\/\//;
@@ -185,20 +186,7 @@ export async function handleProfilesCoreCollectionRequest(
     if (existing) return new Response("The profile name already exists", { status: 400 });
 
     const newId = generateId(6);
-    const globalMaxRetention = env.MAX_LOG_RETENTION_DAYS !== undefined && env.MAX_LOG_RETENTION_DAYS !== ''
-      ? Number(env.MAX_LOG_RETENTION_DAYS)
-      : 30;
-    const adminDefaultRetention = env.DEFAULT_LOG_RETENTION_DAYS !== undefined && env.DEFAULT_LOG_RETENTION_DAYS !== ''
-      ? Math.min(Number(env.DEFAULT_LOG_RETENTION_DAYS), globalMaxRetention)
-      : Math.min(7, globalMaxRetention);
-    const normalUserMaxRetention = env.NORMAL_USER_MAX_LOG_RETENTION_DAYS !== undefined && env.NORMAL_USER_MAX_LOG_RETENTION_DAYS !== ''
-      ? Math.min(Number(env.NORMAL_USER_MAX_LOG_RETENTION_DAYS), globalMaxRetention)
-      : Math.min(7, globalMaxRetention);
-    const normalUserDefaultRetention = env.NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS !== undefined && env.NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS !== ''
-      ? Math.min(Number(env.NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS), normalUserMaxRetention)
-      : Math.min(1, normalUserMaxRetention);
-
-    const defaultRetentionDays = user?.role === 'admin' ? adminDefaultRetention : normalUserDefaultRetention;
+    const defaultRetentionDays = resolveDefaultLogRetentionDays(env, user?.role);
     const defaultUpstream = getDefaultUpstreamUrl(env);
 
     // If user specified is_default: true, clear is_default from existing profiles

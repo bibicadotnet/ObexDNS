@@ -289,7 +289,7 @@ MAX_LOG_RETENTION_DAYS=30
 DEFAULT_LOG_RETENTION_DAYS=7
 
 NORMAL_USER_MAX_LOG_RETENTION_DAYS=7
-NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS=1
+NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS=0
 
 # Hard cap on log row count per profile. Acts as a circuit-breaker when write
 # rate temporarily exceeds cleanup rate (e.g. high-traffic profiles).

@@ -18,10 +18,11 @@ import { generateRecoveryKey, hashRecoveryKey } from "../../lib/totp";
 import { cacheUtils } from "../../utils/cache";
 import { PASSWORD_REGEX, USERNAME_REGEX } from "../../utils/validator";
 import { verifyTurnstile } from "./utils";
-import { getAuthLimits, PENALTY_LIMIT } from "./authLimits";
+import { getAuthLimits } from "./authLimits";
 import { getDefaultUpstreamUrl, getDefaultProfileFilterUrls } from "../../constants/presets";
 import { syncAllListsForProfile } from "../../utils/sync";
 import { toPublicErrorCode } from "../../utils/publicError";
+import { resolveDefaultLogRetentionDays } from "../../utils/logRange";
 
 /**
  * Handle user registration requests (signup)
@@ -132,7 +133,7 @@ export async function handleAuthRegisterRequest(request: Request, env: Env, ctx?
     // Create default profile for the user
     const profileModel = new ProfileModel(env.DB);
     const defaultProfileId = generateId(6);
-    const defaultRetentionDays = role === 'admin' ? 7 : 1;
+    const defaultRetentionDays = resolveDefaultLogRetentionDays(env, role);
     const defaultUpstream = getDefaultUpstreamUrl(env);
     await profileModel.create({
       id: defaultProfileId,

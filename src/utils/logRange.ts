@@ -46,6 +46,38 @@ export function roleRetentionCap(
 }
 
 /**
+ * Default log retention days for a newly created profile, respecting role-specific defaults and caps:
+ * - admin: DEFAULT_LOG_RETENTION_DAYS (default 7), capped by ADMIN_USER_MAX_LOG_RETENTION_DAYS / MAX_LOG_RETENTION_DAYS (default 30)
+ * - user:  NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS (default 0), capped by NORMAL_USER_MAX_LOG_RETENTION_DAYS (default 7) / MAX_LOG_RETENTION_DAYS
+ */
+export function resolveDefaultLogRetentionDays(
+  env: {
+    MAX_LOG_RETENTION_DAYS?: string | number;
+    DEFAULT_LOG_RETENTION_DAYS?: string | number;
+    ADMIN_USER_MAX_LOG_RETENTION_DAYS?: string | number;
+    NORMAL_USER_MAX_LOG_RETENTION_DAYS?: string | number;
+    NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS?: string | number;
+  },
+  role: string | undefined
+): number {
+  const parseOptional = (v: string | number | undefined): number | undefined => {
+    if (v === undefined || v === "") return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, n) : undefined;
+  };
+  const globalMax = parseOptional(env.MAX_LOG_RETENTION_DAYS) ?? 30;
+  const maxRetention = roleRetentionCap(role, {
+    global: globalMax,
+    normalUser: parseOptional(env.NORMAL_USER_MAX_LOG_RETENTION_DAYS),
+    admin: parseOptional(env.ADMIN_USER_MAX_LOG_RETENTION_DAYS)
+  });
+  const rawDefault = role === "admin"
+    ? (parseOptional(env.DEFAULT_LOG_RETENTION_DAYS) ?? 7)
+    : (parseOptional(env.NORMAL_USER_DEFAULT_LOG_RETENTION_DAYS) ?? 0);
+  return Math.min(rawDefault, maxRetention);
+}
+
+/**
  * Oldest second for which a profile can still hold logs.
  */
 export function retentionThreshold(retentionDays: number, nowSec: number): number {
