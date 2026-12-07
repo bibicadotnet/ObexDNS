@@ -25,6 +25,7 @@ if (!process.env.DOT_TEST_CERT) {
 
 async function main() {
 const { default: tls } = await import("node:tls");
+const { default: net } = await import("node:net");
 const { DotClientPool } = await import("../src/utils/dotClient");
 const { buildDNSQuery } = await import("../src/utils/dns");
 
@@ -328,6 +329,63 @@ const key = (pool: any, port: number) => pool.statsSnapshot()[`127.0.0.1:${port}
   assert.equal(st.connections, 1, "the dead connection is gone, one healthy left");
   pool.closeAll(); await srv.close();
   console.log("ok  dead connection with staggered queries: all answered, dead connection removed");
+}
+
+// 12. A answers after 300 ms while every new handshake hangs: query still finishes in ~300 ms (no 5001 ms stall)
+{
+  delete process.env.DOT_HEDGE_MS; delete process.env.DOT_MAX_INFLIGHT;
+  let conns = 0;
+  const hungSockets: any[] = [];
+  const tlsInner = tls.createServer({ key: fs.readFileSync(process.env.DOT_TEST_KEY!), cert: fs.readFileSync(process.env.DOT_TEST_CERT!) }, (s) => {
+    let buf = Buffer.alloc(0);
+    s.on("error", () => {});
+    s.on("data", (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 2 && buf.length >= 2 + buf.readUInt16BE(0)) {
+        const len = buf.readUInt16BE(0);
+        const msg = Buffer.from(buf.subarray(2, 2 + len));
+        buf = buf.subarray(2 + len);
+        msg[2] |= 0x80;
+        setTimeout(() => {
+          if (s.destroyed) return;
+          const out = Buffer.alloc(2 + msg.length);
+          out.writeUInt16BE(msg.length, 0);
+          msg.copy(out, 2);
+          s.write(out);
+        }, 300);
+      }
+    });
+  });
+  const tcpSrv = net.createServer((sock) => {
+    const idx = conns++;
+    sock.on("error", () => {});
+    if (idx === 0) {
+      tlsInner.emit("connection", sock);
+    } else {
+      hungSockets.push(sock); // accept TCP and never complete TLS handshake
+    }
+  });
+  await new Promise<void>((r) => tcpSrv.listen(0, "127.0.0.1", () => r()));
+  const port = (tcpSrv.address() as any).port as number;
+  const pool = new DotClientPool();
+
+  // Warm connection 0 first so A is ready and answers in 300 ms; the hedge at 100 ms opens connection 1 whose handshake hangs.
+  const warm = await pool.query("127.0.0.1", port, q("warm.example", 1), 3000);
+  assert.ok(sameQ(warm, q("warm.example", 1)));
+
+  const t0 = Date.now();
+  const raw = q("slow-a.example", 2);
+  const ans = await pool.query("127.0.0.1", port, raw, 3000);
+  const elapsed = Date.now() - t0;
+  assert.ok(sameQ(ans, raw), "A's answer returned");
+  assert.ok(elapsed >= 280 && elapsed < 900, `must finish in ~300 ms without waiting on hung hedge handshake (took ${elapsed} ms)`);
+  assert.ok(conns >= 2, "hedge attempted a new handshake");
+
+  pool.closeAll();
+  for (const s of hungSockets) s.destroy();
+  tlsInner.close();
+  await new Promise<void>((r) => { tcpSrv.close(() => r()); (tcpSrv as any).closeAllConnections?.(); });
+  console.log(`ok  A answers in ${elapsed} ms even when new handshakes hang`);
 }
 
 console.log("DoT pool tests passed");

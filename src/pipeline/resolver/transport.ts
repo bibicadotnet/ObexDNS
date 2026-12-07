@@ -127,15 +127,7 @@ export async function queryDoT(
   // Node.js / Bun (serverfull): reuse persistent, pipelined TLS connections instead of a new TCP + TLS handshake
   // per query (utils/dotClient.ts). Cloudflare Workers has no node:tls and keeps the one-shot socket below.
   if (isDotPoolSupported()) {
-    let poolTimer: any = null;
-    const overall = new Promise<never>((_, reject) => {
-      poolTimer = setTimeout(() => reject(new Error(`Connection to ${host}:${port} timed out`)), timeoutMs);
-    });
-    try {
-      return await Promise.race([dotClientPool.query(host, port, queryRaw, timeoutMs), overall]);
-    } finally {
-      if (poolTimer) clearTimeout(poolTimer);
-    }
+    return await dotClientPool.query(host, port, queryRaw, timeoutMs);
   }
 
   let socket: UniversalSocket | undefined;

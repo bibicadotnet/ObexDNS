@@ -50,9 +50,10 @@ export function getDotHedgeMs(): number {
 
 /**
  * One TCP + TLS handshake attempt. Kept well below the 5 s query budget: a handshake that is black-holed is dropped and
- * tried again (see launch()) instead of eating the whole budget of every query that waits on it.
+ * tried again (see mayOpen() / pump()) instead of eating the whole budget of every query that waits on it.
  */
 const CONNECT_TIMEOUT_MS = 2000;
+const CLOSE_AT = 0.5;
 const MAX_FRAME = 65537; // 2-byte length prefix + 65535 bytes of DNS message
 /** DNS message IDs are 16 bit: the hard limit of DoT, at most this many queries wait on one connection (RFC 1035 §4.1.1). */
 const MAX_IDS = 65536;
@@ -111,8 +112,7 @@ interface PendingQuery {
   reject: (err: Error) => void;
 }
 
-/** One copy of a query running on one connection. */
-interface Attempt {
+interface ConnAttempt {
   conn: DotConnection;
   sentAt: number;
   answer: Promise<Uint8Array>;
@@ -127,19 +127,29 @@ class DotConnection {
   closed = false;
   /** A hedge won against this connection while it had delivered nothing (rule 3). Cleared by any reply. */
   suspect = false;
+  /** Queries that hold a copy on this connection and are not decided yet: the connection is not closed meanwhile. */
+  racing = 0;
+  /** When this connection last lost a race against another one (tie-break when closing surplus). */
+  lastLostAt = 0;
   /** Replies received so far. */
   responses = 0;
   lastResponseAt = 0;
+  error = '';
 
   constructor(
     readonly socket: TLSSocket,
+    readonly openedAt: number,
+    readonly connectedAt: number,
     private readonly onClosed: (c: DotConnection) => void,
     private readonly onDrained: (c: DotConnection) => void
   ) {
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 30_000);
     socket.on('data', (chunk: Uint8Array) => this.onData(chunk));
-    socket.on('error', () => { /* 'close' always follows and carries the cleanup */ });
+    socket.on('error', (err: NodeJS.ErrnoException) => {
+      this.error = err.code ? `${err.code}: ${err.message}` : err.message;
+      /* 'close' always follows and carries the cleanup */
+    });
     socket.on('end', () => this.shutdown('Upstream closed the connection'));
     socket.on('close', () => this.shutdown('Upstream connection closed'));
     (socket as any).unref?.();
@@ -169,7 +179,7 @@ class DotConnection {
     return -1;
   }
 
-  send(raw: Uint8Array, timeoutMs: number): Attempt {
+  send(raw: Uint8Array): ConnAttempt {
     const sentAt = Date.now();
     let abort = () => {};
     const answer = new Promise<Uint8Array>((resolve, reject) => {
@@ -197,17 +207,10 @@ class DotConnection {
       frame[2] = (id >> 8) & 0xff;
       frame[3] = id & 0xff;
 
-      const timer = setTimeout(() => {
-        if (!this.pending.delete(id)) return;
-        reject(new Error('Upstream Socket Timeout'));
-        if (this.pending.size === 0) this.onDrained(this);
-      }, timeoutMs);
-      (timer as any).unref?.();
-
       this.pending.set(id, {
         origId, sentAt, raw, qEnd,
-        resolve: (a) => { clearTimeout(timer); resolve(a); },
-        reject: (e) => { clearTimeout(timer); reject(e); }
+        resolve,
+        reject
       });
       abort = () => {
         const p = this.pending.get(id);
@@ -299,166 +302,594 @@ export interface DotUpstreamStats {
   retried: number;
 }
 
-type Outcome = { ok: true; v: Uint8Array } | { ok: false; e: unknown };
+interface DotWaiter {
+  resolve: (c: DotConnection | null) => void;
+  reject: (e: Error) => void;
+  at: number;
+  avoid: DotConnection | null;
+  retry?: boolean;
+}
+
+interface OpeningConn {
+  openedAt: number;
+  socket: TLSSocket | null;
+  settled: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  fail: (err: Error) => void;
+}
+
+type AttemptKind = 'first' | 'hedge' | 'retry';
+
+interface QueryAttempt {
+  kind: AttemptKind;
+  conn: DotConnection;
+  sentAt: number;
+  responsesAtSend: number;
+  queuedMs: number;
+  gotResponse: boolean;
+  bytes: number;
+  cancelled: boolean;
+  done: boolean;
+  cancel: () => void;
+}
+
+function errCode(err: unknown): string {
+  const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
+  if (e && typeof e.code === 'string') return e.code;
+  if (e && e.cause && typeof e.cause.code === 'string') return e.cause.code;
+  return '';
+}
+
+function isFatalTls(err: unknown): boolean {
+  const code = errCode(err);
+  return /^(ERR_TLS_CERT|ERR_SSL_|CERT_|DEPTH_ZERO|UNABLE_TO_VERIFY|SELF_SIGNED)/.test(code);
+}
 
 class DotUpstream {
   private conns: DotConnection[] = [];
-  private opening: Promise<DotConnection> | null = null;
+  private opening = new Set<OpeningConn>();
+  private waiters: DotWaiter[] = [];
+  private hedgeWaiters: DotWaiter[] = [];
   private session: Buffer | undefined;
+  private handshakeMs = getDotHedgeMs();
+  private lastSlowOpenAt = 0;
+  private lastOpenFailAt = 0;
+  private openFailStreak = 0;
+  private lastOpenError = '';
+  private lastOpenErrorCode = '';
+  private gateTimer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
   private s = { queries: 0, hedges: 0, hedgesWon: 0, opened: 0, closedSilent: 0, closedSurplus: 0, retried: 0 };
 
   constructor(private readonly host: string, private readonly port: number) {}
 
-  private open(): Promise<DotConnection> {
-    if (this.opening) return this.opening;
-    const p = (async () => {
-      const tls = await import('node:tls');
-      const net = await import('node:net');
-      return await new Promise<DotConnection>((resolveOpen, rejectOpen) => {
-        // `opening` is cleared BEFORE the promise settles: a query that wakes up and finds every connection full must
-        // start a NEW open, not wait on the one that has just finished.
-        const resolve = (c: DotConnection) => { if (this.opening === p) this.opening = null; resolveOpen(c); };
-        const reject = (e: Error) => { if (this.opening === p) this.opening = null; rejectOpen(e); };
+  private isAlive(c: DotConnection): boolean {
+    return !c.closed && !c.suspect;
+  }
+
+  private openConn(): void {
+    if (this.closed) return;
+    const entry: OpeningConn = {
+      openedAt: Date.now(),
+      socket: null,
+      settled: false,
+      timer: null,
+      fail: () => {}
+    };
+    this.opening.add(entry);
+
+    void (async () => {
+      try {
+        const tls = await import('node:tls');
+        const net = await import('node:net');
+        if (entry.settled) return;
+
+        const fail = (err: Error) => {
+          if (entry.settled) return;
+          entry.settled = true;
+          if (entry.timer) clearTimeout(entry.timer);
+          this.opening.delete(entry);
+          try {
+            if (entry.socket && !entry.socket.destroyed) entry.socket.destroy();
+          } catch {}
+
+          this.lastOpenFailAt = Date.now();
+          const code = errCode(err);
+          this.lastOpenError = code ? `${code}: ${err.message}` : err.message;
+          this.lastOpenErrorCode = code;
+          this.openFailStreak++;
+
+          const giveUp = this.openFailStreak >= 2 || isFatalTls(err);
+          if (giveUp && !this.conns.some((x) => this.isAlive(x)) && this.opening.size === 0) {
+            const waiters = this.waiters;
+            this.waiters = [];
+            for (const w of waiters) {
+              const e = new Error(`DoT connection failed: ${this.lastOpenError}`);
+              if (this.lastOpenErrorCode) (e as any).code = this.lastOpenErrorCode;
+              w.reject(e);
+            }
+            const rest: DotWaiter[] = [];
+            for (const w of this.hedgeWaiters) {
+              if (!w.retry) {
+                rest.push(w);
+                continue;
+              }
+              const e = new Error(`DoT connection failed: ${this.lastOpenError}`);
+              if (this.lastOpenErrorCode) (e as any).code = this.lastOpenErrorCode;
+              w.reject(e);
+            }
+            this.hedgeWaiters = rest;
+          }
+          this.pump();
+        };
+        entry.fail = fail;
+
         const socket = tls.connect({
           host: this.host,
           port: this.port,
           servername: net.isIP(this.host) ? undefined : this.host,
           session: this.session
         });
-        const timer = setTimeout(() => {
-          socket.destroy();
-          reject(new Error(`Connection to ${this.host}:${this.port} timed out after ${CONNECT_TIMEOUT_MS}ms`));
+        entry.socket = socket;
+        (socket as any).unref?.();
+
+        entry.timer = setTimeout(() => {
+          fail(new Error(`Connection to ${this.host}:${this.port} timed out after ${CONNECT_TIMEOUT_MS}ms`));
         }, CONNECT_TIMEOUT_MS);
+        (entry.timer as any).unref?.();
+
         socket.on('session', (sess: Buffer) => { this.session = sess; });
-        socket.once('error', (err) => { clearTimeout(timer); reject(err); });
+        socket.once('error', (err) => fail(err));
+        socket.once('close', () => {
+          if (!entry.settled) fail(new Error('Upstream closed before TLS handshake completed'));
+        });
         socket.once('secureConnect', () => {
-          clearTimeout(timer);
-          socket.removeAllListeners('error');
+          if (entry.settled) {
+            try { if (!socket.destroyed) socket.destroy(); } catch {}
+            return;
+          }
+          entry.settled = true;
+          if (entry.timer) clearTimeout(entry.timer);
+          this.opening.delete(entry);
+          const now = Date.now();
+          this.handshakeMs = Math.max(1, now - entry.openedAt);
+          this.openFailStreak = 0;
+
           const conn = new DotConnection(
             socket,
-            (c) => { this.conns = this.conns.filter((x) => x !== c); },
+            entry.openedAt,
+            now,
+            (c) => {
+              this.conns = this.conns.filter((x) => x !== c);
+              this.pump();
+            },
             (c) => this.drained(c)
           );
           this.conns.push(conn);
           this.s.opened++;
-          resolve(conn);
+          this.pump();
         });
-      });
-    })();
-    this.opening = p;
-    return p;
-  }
-
-  /** Rule 4: an extra connection is closed once it drains and another one that is not silent exists. */
-  private drained(c: DotConnection): void {
-    if (c.closed) return;
-    // A suspect connection has nothing left to wait for: dead or slow, it is not worth keeping (rule 3).
-    if (c.suspect) {
-      this.s.closedSilent++;
-      c.close();
-      return;
-    }
-    const other = this.conns.some((x) => x !== c && !x.closed && !x.suspect && !x.isSilent());
-    if (other) {
-      this.s.closedSurplus++;
-      c.close();
-    }
-  }
-
-  private leastLoaded(exclude: DotConnection[], limit: number): DotConnection | undefined {
-    let best: DotConnection | undefined;
-    for (const c of this.conns) {
-      if (c.closed || c.suspect || c.isFull(limit) || exclude.includes(c)) continue;
-      if (!best || c.inflight < best.inflight) best = c;
-    }
-    return best;
-  }
-
-  /** Sends a copy on the least loaded connection that is not in `exclude`; opens one when there is none. */
-  private async launch(raw: Uint8Array, timeoutMs: number, exclude: DotConnection[]): Promise<Attempt> {
-    const limit = getDotMaxInflight();
-    const until = Date.now() + timeoutMs;
-    let openFailures = 0;
-    let lastErr: unknown;
-    // Every round either finds a connection with room or waits for a connection to open (a network event), so this
-    // cannot spin; a burst of N queries on a cold pool needs about N / limit rounds, hence no fixed number of tries.
-    while (Date.now() < until) {
-      const c = this.leastLoaded(exclude, limit);
-      if (c) return c.send(raw, Math.max(1, until - Date.now()));
-      try {
-        await (this.opening ?? this.open());
       } catch (e) {
-        // The open this query waited on failed (timeout, refused, reset). Queries that joined it late still have most
-        // of their time left: open again instead of inheriting the failure. The short pause keeps an instant refusal
-        // from spinning; the loop ends with the query's own deadline.
-        lastErr = e;
-        openFailures++;
-        const pause = Math.min(50 * openFailures, 250);
-        if (Date.now() + pause >= until) break;
-        await new Promise<void>((r) => setTimeout(r, pause));
+        entry.fail(e instanceof Error ? e : new Error(String(e)));
+      }
+    })();
+  }
+
+  private mayOpen(): boolean {
+    const wait = this.lastOpenFailAt + this.handshakeMs - Date.now();
+    if (wait <= 0) return true;
+    if (!this.gateTimer) {
+      this.gateTimer = setTimeout(() => {
+        this.gateTimer = null;
+        this.pump();
+      }, wait + 1);
+      (this.gateTimer as any).unref?.();
+    }
+    return false;
+  }
+
+  private ensureCapacity(): void {
+    if (this.opening.size > 0) return; // one is coming up: share it
+    if (this.waiters.length === 0) return;
+    if (!this.mayOpen()) return;
+    this.openConn();
+  }
+
+  private openForSlow(since: number, avoid: DotConnection | null): void {
+    if (avoid) {
+      for (const c of this.conns) {
+        if (c !== avoid && this.isAlive(c) && c.openedAt >= since) return;
       }
     }
-    throw lastErr instanceof Error ? lastErr : new Error(`Connection to ${this.host}:${this.port} could not be kept open`);
+    if (this.lastSlowOpenAt >= since) return;
+    if (!this.mayOpen()) return;
+    this.lastSlowOpenAt = Date.now();
+    this.openConn();
+  }
+
+  private ensureRetryConn(): void {
+    for (const w of this.hedgeWaiters) {
+      if (!w.retry) continue;
+      for (const c of this.conns) if (c !== w.avoid && this.isAlive(c)) return;
+      if (this.opening.size > 0) return;
+      if (!this.mayOpen()) return;
+      this.openConn();
+      return;
+    }
+  }
+
+  /** Rule 4: close suspect or surplus drained connections while preserving one healthy connection. */
+  private drained(c: DotConnection): void {
+    if (c.closed) return;
+    if (c.suspect) {
+      if (c.racing === 0 && c.inflight === 0) {
+        this.s.closedSilent++;
+        c.close();
+      }
+      return;
+    }
+    this.evaluateClose();
+  }
+
+  private evaluateClose(): void {
+    if (this.conns.length < 2 || this.waiters.length > 0 || this.opening.size > 0) return;
+    const live = this.conns.filter((c) => this.isAlive(c));
+    if (live.length < 2) return;
+    const limit = getDotMaxInflight();
+    let cand: DotConnection | null = null;
+    for (const c of live) {
+      if (c.racing > 0) continue;
+      if (
+        !cand ||
+        c.inflight < cand.inflight ||
+        (c.inflight === cand.inflight &&
+          (c.lastLostAt > cand.lastLostAt ||
+            (c.lastLostAt === cand.lastLostAt && c.openedAt > cand.openedAt)))
+      ) {
+        cand = c;
+      }
+    }
+    if (!cand) return;
+    let running = 0;
+    let rest = 0;
+    for (const c of live) {
+      running += c.inflight;
+      if (c !== cand) rest += Math.min(limit, MAX_IDS);
+    }
+    if (running <= CLOSE_AT * rest && cand.inflight === 0) {
+      this.s.closedSurplus++;
+      cand.close();
+    }
+  }
+
+  private tryAcquire(avoid: DotConnection | null): DotConnection | null {
+    const limit = getDotMaxInflight();
+    let best: DotConnection | undefined;
+    for (const c of this.conns) {
+      if (c === avoid || !this.isAlive(c) || c.isFull(limit)) continue;
+      if (!best || c.inflight < best.inflight) best = c;
+    }
+    return best ?? null;
+  }
+
+  private pump(): void {
+    while (this.waiters.length > 0) {
+      const c = this.tryAcquire(null);
+      if (!c) break;
+      this.waiters.shift()!.resolve(c);
+    }
+    for (let i = 0; i < this.hedgeWaiters.length; ) {
+      const w = this.hedgeWaiters[i];
+      const c = this.tryAcquire(w.avoid);
+      if (c) {
+        this.hedgeWaiters.splice(i, 1);
+        w.resolve(c);
+      } else {
+        i++;
+      }
+    }
+    this.ensureCapacity();
+    this.ensureRetryConn();
+  }
+
+  private suspectConn(a: QueryAttempt): void {
+    const c = a.conn;
+    if (c.closed || a.gotResponse) return;
+    if (c.responses > a.responsesAtSend) return;
+    c.suspect = true;
+    if (c.inflight === 0 && c.racing === 0) {
+      this.s.closedSilent++;
+      c.close();
+    }
   }
 
   async query(raw: Uint8Array, timeoutMs: number): Promise<Uint8Array> {
+    if (this.closed) throw new Error('DoT connection pool closed');
     this.s.queries++;
-    const deadline = Date.now() + timeoutMs;
-    const left = () => Math.max(1, deadline - Date.now());
     const hedgeMs = getDotHedgeMs();
-    const tried: DotConnection[] = [];
-    const settle = (a: Attempt): Promise<Outcome> => a.answer.then((v) => ({ ok: true as const, v }), (e) => ({ ok: false as const, e }));
-    const retryable = (e: unknown) => e instanceof DotConnectionError && e.retryable;
+    const startedAt = Date.now();
 
-    for (let attempt = 0; ; attempt++) {
-      const a = await this.launch(raw, left(), tried);
-      tried.push(a.conn);
-      const ra = settle(a);
+    return new Promise<Uint8Array>((resolve, reject) => {
+      let isSettled = false;
+      let resent = false;
+      let started = 0;
+      let running = 0;
+      let waiting = false;
+      let hedged = false;
+      let cancelWait: (() => void) | null = null;
+      let cancelHedgeWait: (() => void) | null = null;
+      let racingOn: DotConnection[] = [];
+      const attempts: QueryAttempt[] = [];
 
-      let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
-      const hedge = new Promise<'hedge'>((r) => { hedgeTimer = setTimeout(() => r('hedge'), hedgeMs); (hedgeTimer as any).unref?.(); });
-      const first = await Promise.race([ra, hedge]);
-      clearTimeout(hedgeTimer);
+      const describeAttempts = (): string => {
+        const now = Date.now();
+        if (attempts.length === 0) {
+          const openingDesc = [...this.opening].map(
+            (o, i) => `opening #${i + 1}: handshaking ${now - o.openedAt} ms`
+          );
+          const liveDesc = this.conns.map(
+            (c, i) =>
+              `conn #${i + 1}: connected ${c.connectedAt - c.openedAt} ms after opening, inflight ${c.inflight}${c.suspect ? ', suspect' : ''}${c.error ? `, error ${c.error}` : ''}`
+          );
+          const pool = [...liveDesc, ...openingDesc].join('; ') || 'no connection open';
+          const last = this.lastOpenError ? `; last connection error: ${this.lastOpenError}` : '';
+          return waiting
+            ? ` [no attempt started: queued ${now - startedAt} ms for a DoT connection, ${this.waiters.length} waiting; ${pool}${last}]`
+            : ` [no attempt started; ${pool}${last}]`;
+        }
+        const parts = attempts.map((a, i) => {
+          const c = a.conn;
+          const hs = `${c.connectedAt - c.openedAt} ms handshake`;
+          const q = a.queuedMs > 0 ? `, queued ${a.queuedMs} ms` : '';
+          const resp = a.gotResponse ? `${a.bytes} bytes received` : 'no reply';
+          const err = c.error ? `, error ${c.error}` : '';
+          return `${a.kind === 'first' ? 'conn' : `${a.kind} conn`} #${i + 1}: ${hs}${q}, ${resp}${err}`;
+        });
+        return ` [${parts.join('; ')}]`;
+      };
 
-      if (first !== 'hedge') {
-        if (first.ok) return first.v;
-        if (retryable(first.e) && attempt === 0) { this.s.retried++; continue; }
-        throw first.e;
-      }
+      const overall = setTimeout(() => {
+        for (const a of attempts) if (!a.done && !a.gotResponse) this.suspectConn(a);
+        const now = Date.now();
+        for (const o of [...this.opening]) {
+          if (now - o.openedAt >= timeoutMs) {
+            o.fail(new Error('TLS handshake timed out'));
+          }
+        }
+        finish(new Error(`DoT Request Timeout (${timeoutMs}ms)${describeAttempts()}`));
+      }, timeoutMs);
+      (overall as any).unref?.();
 
-      // No answer after the hedge delay: second copy on ANOTHER connection, first answer wins.
-      this.s.hedges++;
-      let b: Attempt;
-      try {
-        b = await this.launch(raw, left(), [a.conn]);
-      } catch {
-        const r = await ra;
-        if (r.ok) return r.v;
-        throw r.e;
-      }
-      const rb = settle(b);
-      const tag = (p: Promise<Outcome>, who: 'a' | 'b') => p.then((o) => ({ o, who }));
-      const w1 = await Promise.race([tag(ra, 'a'), tag(rb, 'b')]);
-      let winner = w1;
-      if (!w1.o.ok) {
-        const w2 = await (w1.who === 'a' ? tag(rb, 'b') : tag(ra, 'a'));
-        winner = w2.o.ok ? w2 : w1;
-      }
-      const loser = winner.who === 'a' ? b : a;
-      if (winner.o.ok && winner.who === 'b') {
-        this.s.hedgesWon++;
-        // Rule 3, judged BEFORE the losing copy is dropped: A delivered nothing since this query was sent. A is only
-        // marked: queries still waiting on it are not dropped; dropping this copy drains A when nothing else waits.
-        if (a.conn.lastResponseAt < a.sentAt && !a.conn.closed) a.conn.suspect = true;
-      }
-      loser.abort();
-      if (winner.o.ok) return winner.o.v;
-      if (retryable(winner.o.e) && attempt === 0) { tried.push(b.conn); this.s.retried++; continue; }
-      throw winner.o.e;
-    }
+      const finish = (err: Error | null, res?: Uint8Array, winner?: QueryAttempt) => {
+        if (isSettled) return;
+        isSettled = true;
+        clearTimeout(overall);
+        if (hedgeTimer) clearTimeout(hedgeTimer);
+        if (cancelWait) {
+          cancelWait();
+          cancelWait = null;
+        }
+        if (cancelHedgeWait) {
+          cancelHedgeWait();
+          cancelHedgeWait = null;
+        }
+        for (const c of racingOn) if (c.racing > 0) c.racing--;
+        racingOn = [];
+
+        if (!err) {
+          const now = Date.now();
+          for (const a of attempts) {
+            if (a === winner || a.done) continue;
+            a.conn.lastLostAt = now;
+            if (!a.gotResponse && winner && a.sentAt < winner.sentAt) {
+              this.suspectConn(a);
+            }
+          }
+        }
+        for (const a of attempts) if (a !== winner && !a.done) a.cancel();
+        if (!err && winner?.kind === 'hedge') this.s.hedgesWon++;
+        this.evaluateClose();
+        for (const c of [...this.conns]) {
+          if (c.suspect && c.inflight === 0 && c.racing === 0) {
+            this.s.closedSilent++;
+            c.close();
+          }
+        }
+
+        if (err) reject(err);
+        else resolve(res!);
+      };
+
+      const onFail = (err: Error, a?: QueryAttempt) => {
+        if (a) {
+          if (a.done) return;
+          a.done = true;
+          running--;
+        }
+        if (isSettled) return;
+        if (running > 0 || waiting) return;
+        if (cancelHedgeWait) {
+          cancelHedgeWait();
+          cancelHedgeWait = null;
+        }
+        const retryable = err instanceof DotConnectionError && err.retryable;
+        if (!this.closed && !resent && retryable) {
+          resent = true;
+          this.s.retried++;
+          launch('retry', a ? a.conn : null);
+          return;
+        }
+        finish(err);
+      };
+
+      const launch = (kind: AttemptKind, avoid: DotConnection | null) => {
+        attempt(kind, avoid).catch((e) => {
+          if (isSettled || running > 0) return;
+          finish(e instanceof Error ? e : new Error(String(e)));
+        });
+      };
+
+      const attempt = async (kind: AttemptKind, avoid: DotConnection | null) => {
+        if (isSettled) return;
+        const waitStart = Date.now();
+        let conn: DotConnection | null = null;
+        let queuedMs = 0;
+
+        if (kind === 'hedge' || (kind === 'retry' && avoid)) {
+          while (true) {
+            if (isSettled) return;
+            conn = this.tryAcquire(avoid);
+            if (!conn) {
+              if (kind === 'hedge') this.openForSlow(startedAt, avoid);
+              try {
+                conn = await new Promise<DotConnection | null>((res, rej) => {
+                  const w: DotWaiter = { resolve: res, reject: rej, at: waitStart, avoid, retry: kind === 'retry' };
+                  this.hedgeWaiters.push(w);
+                  cancelHedgeWait = () => {
+                    const i = this.hedgeWaiters.indexOf(w);
+                    if (i >= 0) this.hedgeWaiters.splice(i, 1);
+                    res(null);
+                  };
+                  if (kind === 'retry') this.ensureRetryConn();
+                });
+              } catch (e) {
+                cancelHedgeWait = null;
+                finish(e instanceof Error ? e : new Error(String(e)));
+                return;
+              }
+              cancelHedgeWait = null;
+              if (!conn) return;
+            }
+            if (this.isAlive(conn) && !conn.isFull(getDotMaxInflight())) break;
+          }
+          if (kind === 'retry') queuedMs = Date.now() - waitStart;
+          if (kind === 'hedge') {
+            hedged = true;
+            this.s.hedges++;
+          }
+        } else {
+          while (true) {
+            if (isSettled) return;
+            conn = this.tryAcquire(avoid);
+            if (!conn) {
+              waiting = true;
+              try {
+                conn = await new Promise<DotConnection | null>((res, rej) => {
+                  const w: DotWaiter = { resolve: res, reject: rej, at: waitStart, avoid: null };
+                  this.waiters.push(w);
+                  cancelWait = () => {
+                    const i = this.waiters.indexOf(w);
+                    if (i >= 0) this.waiters.splice(i, 1);
+                    res(null);
+                  };
+                  this.ensureCapacity();
+                });
+              } catch (e) {
+                waiting = false;
+                cancelWait = null;
+                onFail(e instanceof Error ? e : new Error(String(e)));
+                return;
+              }
+              waiting = false;
+              cancelWait = null;
+              if (!conn) return;
+              queuedMs = Date.now() - waitStart;
+            }
+            if (this.isAlive(conn) && !conn.isFull(getDotMaxInflight())) break;
+          }
+        }
+
+        if (isSettled) {
+          this.pump();
+          return;
+        }
+
+        started++;
+        running++;
+        const responsesAtSend = conn.responses;
+        const sentHandle = conn.send(raw);
+        const a: QueryAttempt = {
+          kind,
+          conn,
+          sentAt: sentHandle.sentAt,
+          responsesAtSend,
+          queuedMs,
+          gotResponse: false,
+          bytes: 0,
+          cancelled: false,
+          done: false,
+          cancel: () => {
+            if (a.cancelled) return;
+            a.cancelled = true;
+            sentHandle.abort();
+          }
+        };
+        attempts.push(a);
+
+        if (kind === 'hedge') {
+          const first = attempts[0];
+          if (first && !first.done) {
+            first.conn.racing++;
+            racingOn.push(first.conn);
+          }
+          conn.racing++;
+          racingOn.push(conn);
+        }
+
+        this.pump();
+
+        sentHandle.answer.then(
+          (ans) => {
+            if (a.cancelled || a.done) return;
+            a.gotResponse = true;
+            a.bytes = ans.length;
+            a.done = true;
+            running--;
+            this.pump();
+            finish(null, ans, a);
+          },
+          (err) => {
+            if (a.cancelled || a.done) return;
+            this.pump();
+            onFail(err instanceof Error ? err : new Error(String(err)), a);
+          }
+        );
+      };
+
+      const hedgeTimer: ReturnType<typeof setTimeout> | null =
+        hedgeMs < timeoutMs
+          ? setTimeout(() => {
+              if (isSettled || hedged) return;
+              if (started === 0) {
+                this.openForSlow(startedAt, null);
+                return;
+              }
+              if (started !== 1 || running !== 1 || waiting) return;
+              launch('hedge', attempts[0].conn);
+            }, hedgeMs)
+          : null;
+      (hedgeTimer as any)?.unref?.();
+
+      launch('first', null);
+    });
   }
 
   closeAll(): void {
+    this.closed = true;
+    if (this.gateTimer) {
+      clearTimeout(this.gateTimer);
+      this.gateTimer = null;
+    }
+    for (const o of [...this.opening]) {
+      o.settled = true;
+      if (o.timer) clearTimeout(o.timer);
+      try { if (o.socket && !o.socket.destroyed) o.socket.destroy(); } catch {}
+    }
+    this.opening.clear();
+    const waiters = [...this.waiters, ...this.hedgeWaiters];
+    this.waiters = [];
+    this.hedgeWaiters = [];
+    for (const w of waiters) w.reject(new Error('DoT connection pool closed'));
     for (const c of [...this.conns]) c.close();
   }
 

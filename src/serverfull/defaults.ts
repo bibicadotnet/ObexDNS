@@ -354,12 +354,6 @@ SERVERFULL_HTTPS_PORT=443
 # Số truy vấn đang chạy đạt mức này thì kết nối kế tiếp bắt đầu bắt tay, để nó sẵn sàng trước khi các kết nối hiện tại đầy. Thấp hơn = mở sớm hơn (nhiều kết nối hơn, ít truy vấn phải chờ bắt tay hơn). 100 = chỉ mở khi mọi kết nối đã đầy. Upstream không công bố giới hạn được coi là 100 stream mỗi kết nối.
 # DOH_H2_OPEN_PCT=90
 
-# Seconds between upstream DoH summary lines in the docker log (default: 60, range: 1-3600, 0 = off).
-# Each line (one per upstream) gives query volume, failures by type, retries, hedges, queueing, connections and latency percentiles. It never contains a domain or client address.
-# Số giây giữa các dòng tổng hợp DoH thượng nguồn trong docker log (mặc định: 60, khoảng 1-3600, 0 = tắt).
-# Mỗi dòng (mỗi upstream một dòng) cho biết lưu lượng, lỗi theo loại, số lần thử lại, hedge, hàng đợi, kết nối và độ trễ p50/p95/p99. Không bao giờ chứa tên miền hay địa chỉ client.
-# DOH_H2_STATS_SEC=60
-
 # Throttle interval in seconds for updating profile last-active status in database (default: 3600 = 1 hour).
 # Giãn cách tối thiểu giữa các lần cập nhật thời gian hoạt động của profile vào DB (giây, mặc định: 3600 = 1 giờ).
 # THROTTLE_ACTIVE_SEC=3600

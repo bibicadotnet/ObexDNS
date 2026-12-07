@@ -402,30 +402,6 @@ async function main() {
     await srv.close();
   }
 
-  // 12. summary line
-  {
-    setEnv({ DOH_H2_STATS_SEC: "0" });
-    const srv = await startServer();
-    const pool = new Http2SessionPool();
-    await drive(pool, srv.url, 50, 5);
-    const lines: string[] = [];
-    const orig = console.log;
-    console.log = (...a: unknown[]) => { lines.push(a.join(" ")); };
-    try { (pool as any).flushStats(); } finally { console.log = orig; }
-    assert.strictEqual(lines.length, 1, "one line per upstream");
-    const l = lines[0];
-    assert.ok(l.startsWith("[Upstream/H2] 127.0.0.1:"), l);
-    assert.ok(/50 queries/.test(l) && /ok 50, failed 0/.test(l) && /latency p50\/p95\/p99/.test(l) && /sessions now 1/.test(l) && /for load/.test(l), l);
-    assert.ok(!/dns-query|example|private/.test(l), "no path, domain or client address");
-    lines.length = 0;
-    console.log = (...a: unknown[]) => { lines.push(a.join(" ")); };
-    try { (pool as any).flushStats(); } finally { console.log = orig; }
-    assert.strictEqual(lines.length, 0, "a quiet interval writes nothing");
-    console.log(`  ok 12: summary line: ${l.slice(0, 150)}...`);
-    pool.closeAll();
-    await srv.close();
-  }
-
   // 13. the upstream is slow for a moment (a stall that holds more queries than one session may carry)
   {
     setEnv({ DOH_H2_STATS_SEC: "0" });

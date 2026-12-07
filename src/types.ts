@@ -129,7 +129,6 @@ export interface Env {
   FAIL_OPEN_UPSTREAM?: string;
   DOH_H2_HEDGE_MS?: string | number;
   DOH_H2_OPEN_PCT?: string | number;
-  DOH_H2_STATS_SEC?: string | number;
   CF_ZONE_ID?: string;
   CF_PURGE_TOKEN?: string;
   SESSION_LAST_ACTIVE_UPDATE_INTERVAL?: string | number;

@@ -27,8 +27,7 @@
  * exception is a query that LOST ITS CONNECTION without an answer: a refused stream (REFUSED_STREAM, on Bun "stream
  * ended without response"), a session that is going away (GOAWAY), or a connection reset or broken under it
  * (ECONNRESET, EPIPE): DNS queries are idempotent, so it is sent once more on another session. A GOAWAY retires the session at once (Bun keeps handing out a session that has
- * received one). One summary line per origin every DOH_H2_STATS_SEC seconds goes to stdout (docker logs). No domain
- * or client address is ever written.
+ * received one).
  *
  * Time is used only where no other signal exists: the hedge delay, the query timeout, and the wait of one measured
  * handshake before opening again after a connection failed.
@@ -78,8 +77,6 @@ export interface Http2PoolConfig {
   hedgeMs: number;
   /** The next connection is opened when what is running reaches this share (%) of the announced limits. */
   openPct: number;
-  /** 0 = no summary line. */
-  statsSec: number;
 }
 
 function envInt(name: string, def: number, min: number, max: number): number {
@@ -103,8 +100,7 @@ export function getHttp2PoolConfig(): Http2PoolConfig {
   if (cfgCache && now - cfgCache.at < 5000) return cfgCache.value;
   const value: Http2PoolConfig = {
     hedgeMs: getHedgeMs(),
-    openPct: envInt('DOH_H2_OPEN_PCT', 90, 10, 100),
-    statsSec: envInt('DOH_H2_STATS_SEC', 60, 0, 3600)
+    openPct: envInt('DOH_H2_OPEN_PCT', 90, 10, 100)
   };
   cfgCache = { at: now, value };
   return value;
@@ -194,69 +190,46 @@ interface Attempt {
 }
 
 interface OriginStats {
-  since: number;
   queries: number;
   ok: number;
   failed: number;
-  failedBy: Map<string, number>;
   retried: number;
-  retriedBy: Map<string, number>;
   hedges: number;
   hedgesWon: number;
   queued: number;
-  queueWaitMaxMs: number;
   sessionsOpened: number;
   /** Opened because what is running reached DOH_H2_OPEN_PCT (or none existed). */
   openedLoad: number;
   /** Opened because a query was slow (hedge) or kept waiting for a connection. */
   openedSlow: number;
-  sessionsClosed: number;
   /** Orphaned because the others carry what is running. */
   closedSurplus: number;
   /** Orphaned because the other session won and this one had delivered nothing since. */
   closedSilent: number;
   /** Connections that ended before their SETTINGS arrived. */
   openFailed: number;
-  sessionErrors: Map<string, number>;
   goaways: number;
-  enhanceYourCalm: number;
   peakInflight: number;
-  latencies: number[];
 }
 
 function newStats(): OriginStats {
   return {
-    since: Date.now(),
     queries: 0,
     ok: 0,
     failed: 0,
-    failedBy: new Map(),
     retried: 0,
-    retriedBy: new Map(),
     hedges: 0,
     hedgesWon: 0,
     queued: 0,
-    queueWaitMaxMs: 0,
     sessionsOpened: 0,
     openedLoad: 0,
     openedSlow: 0,
-    sessionsClosed: 0,
     closedSurplus: 0,
     closedSilent: 0,
     openFailed: 0,
-    sessionErrors: new Map(),
     goaways: 0,
-    enhanceYourCalm: 0,
-    peakInflight: 0,
-    latencies: []
+    peakInflight: 0
   };
-}
-
-const LATENCY_SAMPLES = 4096;
-const NGHTTP2_ENHANCE_YOUR_CALM = 11;
-
-function bump(m: Map<string, number>, key: string): void {
-  m.set(key, (m.get(key) || 0) + 1);
 }
 
 function errCode(err: unknown): string {
@@ -264,19 +237,6 @@ function errCode(err: unknown): string {
   if (e && typeof e.code === 'string') return e.code;
   if (e && e.cause && typeof e.cause.code === 'string') return e.cause.code;
   return '';
-}
-
-/** Short stable label for the summary line: what kind of failure this was. */
-function errClass(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (/HTTP\/2 Request Timeout/.test(msg)) return 'timeout';
-  if (/REFUSED_STREAM/.test(msg)) return 'REFUSED_STREAM';
-  if (/ENHANCE_YOUR_CALM/.test(msg)) return 'ENHANCE_YOUR_CALM';
-  if (/GOAWAY/.test(msg)) return 'GOAWAY';
-  if (/ended without response|stream closed/i.test(msg)) return 'no-response';
-  const code = errCode(err);
-  if (code) return code;
-  return 'other';
 }
 
 /** The stream failed, not the connection: the session stays in the pool. */
@@ -309,11 +269,6 @@ function isFatal(err: unknown): boolean {
   return /h2 is not supported/i.test(msg);
 }
 
-function fmtMap(m: Map<string, number>): string {
-  if (m.size === 0) return '';
-  return ' [' + [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => `${k} ${v}`).join(', ') + ']';
-}
-
 /**
  * Connection pool managing active ClientHttp2Session instances per origin.
  */
@@ -321,7 +276,6 @@ export class Http2SessionPool {
   private origins = new Map<string, OriginPool>();
   private statsMap = new Map<string, OriginStats>();
   private http2Module: typeof import('node:http2') | null = null;
-  private timersStarted = false;
 
   /**
    * Lazily loads the node:http2 module in Node.js environments.
@@ -409,15 +363,13 @@ export class Http2SessionPool {
       if (typeof settings?.maxConcurrentStreams === 'number') st.remoteMax = settings.maxConcurrentStreams;
       this.pump(op); // queries waiting for a connection can go now (and the limit may have changed)
     });
-    session.on('goaway', (code: number) => {
+    session.on('goaway', () => {
       const s = this.stats(op.origin);
       s.goaways++;
-      if (code === NGHTTP2_ENHANCE_YOUR_CALM) s.enhanceYourCalm++;
       this.retire(op, st); // Node closes the session on its own, Bun does not
     });
     session.on('error', (err: NodeJS.ErrnoException) => {
       st.error = err.code ? `${err.code}: ${err.message}` : err.message;
-      bump(this.stats(op.origin).sessionErrors, err.code || 'error');
       this.removeSession(op, st, err);
     });
     session.on('close', () => this.removeSession(op, st));
@@ -436,7 +388,6 @@ export class Http2SessionPool {
     const i = op.sessions.indexOf(st);
     if (i >= 0) op.sessions.splice(i, 1);
     const stats = this.stats(op.origin);
-    stats.sessionsClosed++;
     if (st.settingsAt === undefined) {
       // The connection ended before its handshake: remember why, and do not open the next one before one measured
       // handshake has passed (see ensureCapacity), so a dead upstream is not hammered.
@@ -686,7 +637,6 @@ export class Http2SessionPool {
   public async request(url: URL, queryRaw: Uint8Array, timeoutMs = 5000): Promise<Http2Response> {
     const http2 = await this.getHttp2Module();
     const cfg = getHttp2PoolConfig();
-    this.ensureTimers(cfg);
     const origin = url.origin;
     const op = this.originPool(origin);
     const stats = this.stats(origin);
@@ -702,7 +652,6 @@ export class Http2SessionPool {
       let running = 0;
       let waiting = false;
       let hedged = false;
-      let hedgeWaiting = false;
       let cancelWait: (() => void) | null = null;
       let cancelHedgeWait: (() => void) | null = null;
       /** Sessions that hold one of the two copies of this query while it is undecided. */
@@ -789,14 +738,10 @@ export class Http2SessionPool {
         for (const a of attempts) if (a !== winner && !a.done) a.cancel();
         if (err) {
           stats.failed++;
-          bump(stats.failedBy, errClass(err));
           reject(err);
         } else {
           stats.ok++;
           if (winner?.kind === 'hedge') stats.hedgesWon++;
-          const lat = Date.now() - startedAt;
-          if (stats.latencies.length < LATENCY_SAMPLES) stats.latencies.push(lat);
-          else stats.latencies[Math.floor(Math.random() * LATENCY_SAMPLES)] = lat;
           resolve(res!);
         }
       };
@@ -818,7 +763,6 @@ export class Http2SessionPool {
         if (!resent && !isFatal(err) && isUnprocessed(err)) {
           resent = true;
           stats.retried++;
-          bump(stats.retriedBy, errClass(err));
           launch('retry', a ? a.state : null);
           return;
         }
@@ -845,7 +789,6 @@ export class Http2SessionPool {
           state = this.tryAcquire(op, avoid);
           if (!state) {
             if (kind === 'hedge') this.openForSlow(op, startedAt, avoid);
-            hedgeWaiting = true;
             try {
               state = await new Promise<SessionState | null>((res, rej) => {
                 const w: Waiter = { resolve: res, reject: rej, at: waitStart, avoid, retry: kind === 'retry' };
@@ -859,12 +802,10 @@ export class Http2SessionPool {
               });
             } catch (e) {
               // No other connection could be opened: the resend fails (it is the last try).
-              hedgeWaiting = false;
               cancelHedgeWait = null;
               finish(e instanceof Error ? e : new Error(String(e)));
               return;
             }
-            hedgeWaiting = false;
             cancelHedgeWait = null;
             if (!state) return; // the request ended (or failed over to a retry) while the copy waited
             if (kind === 'retry') queuedMs = Date.now() - waitStart;
@@ -900,7 +841,6 @@ export class Http2SessionPool {
             cancelWait = null;
             if (!state) return; // the request ended while it waited
             queuedMs = Date.now() - waitStart;
-            if (queuedMs > stats.queueWaitMaxMs) stats.queueWaitMaxMs = queuedMs;
           }
         }
         if (isSettled) {
@@ -1032,52 +972,7 @@ export class Http2SessionPool {
     });
   }
 
-  // ─────────────── housekeeping & stats ───────────────
-
-  private ensureTimers(cfg: Http2PoolConfig): void {
-    if (this.timersStarted) return;
-    this.timersStarted = true;
-    if (cfg.statsSec > 0) {
-      const t = setInterval(() => this.flushStats(), cfg.statsSec * 1000);
-      if (typeof (t as any).unref === 'function') (t as any).unref();
-    }
-  }
-
-  /** Writes one summary line per origin that saw traffic since the last one, then starts a new interval. */
-  private flushStats(): void {
-    for (const [origin, s] of this.statsMap) {
-      const quiet = s.queries === 0 && s.sessionsOpened === 0 && s.sessionsClosed === 0 && s.goaways === 0;
-      if (!quiet) {
-        try {
-          console.log(this.formatStats(origin, s));
-        } catch { }
-      }
-      this.statsMap.delete(origin);
-    }
-  }
-
-  private formatStats(origin: string, s: OriginStats): string {
-    let host = origin;
-    try {
-      host = new URL(origin).host;
-    } catch { }
-    const secs = Math.max(1, Math.round((Date.now() - s.since) / 1000));
-    const lat = [...s.latencies].sort((x, y) => x - y);
-    const pct = (p: number) => (lat.length ? lat[Math.min(lat.length - 1, Math.floor(lat.length * p))] : 0);
-    const op = this.origins.get(origin);
-    const now = op ? op.sessions.filter((x) => this.isAlive(x)).length : 0;
-    const waiting = op ? op.waiters.length : 0;
-    return (
-      `[Upstream/H2] ${host} last ${secs}s: ${s.queries} queries (${(s.queries / secs).toFixed(1)}/s), ok ${s.ok}, failed ${s.failed}${fmtMap(s.failedBy)}` +
-      ` | latency p50/p95/p99 ${pct(0.5)}/${pct(0.95)}/${pct(0.99)} ms` +
-      ` | retried ${s.retried}${fmtMap(s.retriedBy)}` +
-      ` | hedged ${s.hedges} (won ${s.hedgesWon})` +
-      ` | queued ${s.queued} (max wait ${s.queueWaitMaxMs} ms, waiting now ${waiting})` +
-      ` | sessions now ${now} (opened ${s.sessionsOpened}: ${s.openedLoad} for load, ${s.openedSlow} for slow queries;` +
-      ` closed ${s.sessionsClosed}: ${s.closedSurplus} surplus, ${s.closedSilent} silent, ${s.openFailed} failed to open), peak in-flight ${s.peakInflight}` +
-      ` | GOAWAY ${s.goaways} (ENHANCE_YOUR_CALM ${s.enhanceYourCalm}), session errors ${s.sessionErrors.size ? fmtMap(s.sessionErrors).trim() : '0'}`
-    );
-  }
+  // ─────────────── diagnostics ───────────────
 
   /** Counters of the current (unfinished) interval per origin, for tests and diagnostics. Does not reset anything. */
   public statsSnapshot(): Record<string, { queries: number; ok: number; failed: number; retried: number; hedges: number; hedgesWon: number; queued: number; sessionsOpened: number; openedLoad: number; openedSlow: number; closedSurplus: number; closedSilent: number; openFailed: number; goaways: number; peakInflight: number }> {
