@@ -4,7 +4,7 @@ import { LogModel, generateLogId } from "../models/log";
 import type { RollupItem } from "../models/log/aggregation";
 import { cacheUtils } from "../utils/cache";
 import { envNumber } from "../utils/envNumber";
-import { unmarkBlockLogged } from "./cache";
+import { unmarkBlockLogged, unmarkPassLogOf } from "./cache";
 
 /** In-memory batch queue of logs waiting to be flushed to D1 */
 const logBatchQueue: ResolutionLog[] = [];
@@ -24,13 +24,14 @@ function getMaxLogQueue(env: Env | undefined): number {
 }
 
 /**
- * A BLOCK log that is lost before it is written (queue full, failed write overflowing the queue,
+ * A BLOCK or PASS log that is lost before it is written (queue full, failed write overflowing the queue,
  * or write-quota breaker) must not keep its "already logged" mark: the domain would otherwise stay
  * unlogged until the mark is cleared by something else.
  */
 function releaseBlockMarks(logs: Iterable<ResolutionLog>): void {
   for (const l of logs) {
     if (l.action === "BLOCK" && l.domain) unmarkBlockLogged(l.profile_id, l.domain);
+    else if (l.action === "PASS" && l.domain) unmarkPassLogOf(l);
   }
 }
 

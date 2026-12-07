@@ -20,6 +20,8 @@ export interface Env {
   CONFIG_CACHE_LIMIT?: string | number;
   DNS_CACHE_LIMIT?: string | number;
   BLOCK_LOG_MARK_LIMIT?: string | number;
+  LOG_DEDUPE?: string | boolean;
+  LOG_DEDUPE_MARK_LIMIT?: string | number;
   STATIC_REDIRECT_CACHE_TTL?: string | number;
   PROFILE_KEY_CACHE_LIMIT?: string | number;
   MEMORY_CACHE_LIMIT?: string | number;

@@ -224,6 +224,8 @@ export function getServerfullConfig(cliArgs?: ServerfullCliArgs): { config: Serv
     CONFIG_CACHE_LIMIT: Number(process.env.CONFIG_CACHE_LIMIT) || 5000,
     DNS_CACHE_LIMIT: Number(process.env.DNS_CACHE_LIMIT) || 50000,
     BLOCK_LOG_MARK_LIMIT: Number(process.env.BLOCK_LOG_MARK_LIMIT) || 50000,
+    LOG_DEDUPE: process.env.LOG_DEDUPE || 'true',
+    LOG_DEDUPE_MARK_LIMIT: Number(process.env.LOG_DEDUPE_MARK_LIMIT) || 50000,
     STATIC_REDIRECT_CACHE_TTL: Number(process.env.STATIC_REDIRECT_CACHE_TTL) || 31536000,
     PROFILE_KEY_CACHE_LIMIT: Number(process.env.PROFILE_KEY_CACHE_LIMIT) || 10000,
     MEMORY_CACHE_LIMIT: Number(process.env.MEMORY_CACHE_LIMIT) || 20000,

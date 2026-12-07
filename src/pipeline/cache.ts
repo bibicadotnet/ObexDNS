@@ -173,9 +173,62 @@ export function unmarkBlockLogged(profileId: string, domain: string): void {
   blockLogMarks.delete(blockLogMarkKey(profileId, domain));
 }
 
+// PASS "already logged" marks (LOG_DEDUPE_MARK_LIMIT): profile:device:type:domain -> fingerprint of the logged result
+// and the unix time (s) of its log row. A resolution whose fingerprint equals the one of the last logged row is not
+// written again (it is only counted in the rollups, like a cache hit). Marks live exactly as long as their row:
+// they are dropped when retention or the row cap delete that row (clearBlockLogMarksFor with the cutoff time) or when
+// the profile config changes (clearDnsCacheFor), so a domain that is still in use is logged again after its row is gone.
+export interface PassLogMark {
+  fp: string;
+  ts: number;
+}
+
+export const passLogMarks = new SizeCappedMap<string, PassLogMark>(
+  getEnvNumber("LOG_DEDUPE_MARK_LIMIT", 50000)
+);
+
+function passLogMarkKey(profileId: string, accessPointId: string | undefined, recordType: string, domain: string): string {
+  return `${profileId}:${accessPointId || ""}:${recordType}:${domain.toLowerCase()}`;
+}
+
+/**
+ * Compares `fp` with the mark of the last logged row of this profile/device/type/domain.
+ * Same fingerprint: `duplicate` is true and the mark is left untouched. Otherwise the mark is replaced
+ * (synchronously, so two identical resolutions arriving together cannot both be logged) and `release()`
+ * puts it back to nothing when the row never reached the queue.
+ */
+export function claimPassLog(
+  profileId: string,
+  accessPointId: string | undefined,
+  recordType: string,
+  domain: string,
+  fp: string,
+  ts: number
+): { duplicate: boolean; release: () => void } {
+  const key = passLogMarkKey(profileId, accessPointId, recordType, domain);
+  const existing = passLogMarks.get(key);
+  if (existing && existing.fp === fp) return { duplicate: true, release: () => {} };
+  passLogMarks.set(key, { fp, ts });
+  return {
+    duplicate: false,
+    release: () => {
+      const current = passLogMarks.peek(key);
+      if (current && current.ts === ts && current.fp === fp) passLogMarks.delete(key);
+    }
+  };
+}
+
+/** Drops the PASS mark of a log row that was lost before it was written (queue full, write breaker). */
+export function unmarkPassLogOf(log: { profile_id: string; access_point_id?: string | null; record_type: string; domain: string; timestamp: number }): void {
+  const key = passLogMarkKey(log.profile_id, log.access_point_id || undefined, log.record_type, log.domain);
+  const current = passLogMarks.peek(key);
+  if (current && current.ts === log.timestamp) passLogMarks.delete(key);
+}
+
 /** Drops every block mark (used after global retention deleted log rows). */
 export function clearAllBlockLogMarks(): void {
   blockLogMarks.clear();
+  passLogMarks.clear();
 }
 
 /**
@@ -270,11 +323,18 @@ export function clearDnsCacheFor(profileIds: Set<string> | string[]): void {
  */
 export function clearBlockLogMarksFor(profileIds: Set<string> | string[], before?: number): void {
   const pSet = profileIds instanceof Set ? profileIds : new Set(profileIds);
-  if (pSet.size === 0 || blockLogMarks.size === 0) return;
+  if (pSet.size === 0) return;
   for (const key of blockLogMarks.keys()) {
     const colonIdx = key.indexOf(':');
     if (colonIdx > 0 && pSet.has(key.slice(0, colonIdx))) {
       if (before === undefined || (blockLogMarks.peek(key) ?? 0) < before) blockLogMarks.delete(key);
+    }
+  }
+  // PASS marks follow the same rule: they go together with the rows they stand for.
+  for (const key of passLogMarks.keys()) {
+    const colonIdx = key.indexOf(':');
+    if (colonIdx > 0 && pSet.has(key.slice(0, colonIdx))) {
+      if (before === undefined || (passLogMarks.peek(key)?.ts ?? 0) < before) passLogMarks.delete(key);
     }
   }
 }
@@ -297,6 +357,9 @@ export const pipelineCache = {
 
     const markLimit = Number(env.BLOCK_LOG_MARK_LIMIT);
     if (markLimit && markLimit > 0) blockLogMarks.setMaxEntries(markLimit);
+
+    const passMarkLimit = Number(env.LOG_DEDUPE_MARK_LIMIT);
+    if (passMarkLimit && passMarkLimit > 0) passLogMarks.setMaxEntries(passMarkLimit);
 
     const keyLimit = Number(env.PROFILE_KEY_CACHE_LIMIT);
     if (keyLimit && keyLimit > 0) profileKeyMemoryMap.setMaxEntries(keyLimit);

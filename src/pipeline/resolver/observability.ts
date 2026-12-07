@@ -11,7 +11,10 @@ import {
   resolveServerIdentity
 } from "../../utils/serverIdentity";
 import { dnsCache, getProfileGeneration } from "../cache";
-import { enqueueLog, shouldLogQuery, isLogPolicyEnabled } from "../logBatcher";
+import { enqueueLog, shouldLogQuery, isLogPolicyEnabled, isLogWriteSilenced } from "../logBatcher";
+import { claimPassLog } from "../cache";
+import { countCacheHit } from "../cacheHit";
+import { buildLogFingerprint, isLogDedupeEnabled } from "../logDedupe";
 import { UpstreamHttpError, ParsedDNSAnswerRecord } from "./types";
 
 /**
@@ -86,8 +89,27 @@ export function recordSuccessAndCache(
 
   context.ctx.waitUntil(
     (async () => {
+      let claim: ReturnType<typeof claimPassLog> | undefined;
       try {
         const rawAnswerStr = parsedAnswers.map((a) => a.data).join(", ");
+        // Same result as the row logged last for this device/domain/type: no new row (counted like a cache hit below).
+        // Claimed here, before any await, so two identical resolutions arriving together are not both logged.
+        claim = isLogDedupeEnabled(context.env)
+          ? claimPassLog(
+              context.profileId,
+              context.accessPointId,
+              query.type,
+              query.name,
+              buildLogFingerprint({
+                action,
+                reason: effectiveReason,
+                upstream: rawUpstreamUrl,
+                ecs,
+                answers: parsedAnswers.map((a) => a.data)
+              }),
+              timestamp
+            )
+          : undefined;
         const firstIp = parsedAnswers.find(
           (a) => a.type === "A" || a.type === "AAAA"
         )?.data;
@@ -148,7 +170,14 @@ export function recordSuccessAndCache(
           }
         }
 
-        enqueueLog(
+        if (claim?.duplicate) {
+          if (!isLogWriteSilenced()) {
+            countCacheHit(request, query, context, { action, destCountryCode, destCountry, destIsp });
+          }
+          return;
+        }
+
+        const queued = enqueueLog(
           {
             profile_id: context.profileId,
             access_point_id: context.accessPointId,
@@ -174,8 +203,11 @@ export function recordSuccessAndCache(
           context.env,
           context.ctx
         );
+        // Not queued (queue full, logging disabled meanwhile): the mark would hide the next identical resolution.
+        if (!queued) claim?.release();
       } catch {
         // Ignore non-critical background logging errors
+        claim?.release();
       }
     })()
   );
