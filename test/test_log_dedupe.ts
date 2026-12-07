@@ -53,12 +53,12 @@ async function main() {
   const reset = () => { dnsCache.clear(); clearAllBlockLogMarks(); };
 
   // The harness: one resolution through the real recordSuccessAndCache, then flush.
-  async function resolve(env: any, batches: Row[][], answers: string[], over: { upstream?: string; reason?: string; ecs?: string; ap?: string; type?: string; profile?: string; latencyMs?: number } = {}) {
+  async function resolve(env: any, batches: Row[][], answers: string[], over: { upstream?: string; reason?: string; ecs?: string; ap?: string; type?: string; profile?: string; latencyMs?: number; wire?: Uint8Array } = {}) {
     const waits: Promise<unknown>[] = [];
     const ctx: any = { waitUntil: (p: Promise<unknown>) => waits.push(p) };
     const context: any = { profileId: over.profile ?? "p1", accessPointId: over.ap, startTime: Date.now() - (over.latencyMs ?? 5), env, ctx };
     recordSuccessAndCache(req, { name: "d.test", type: over.type ?? "A", raw: new Uint8Array() } as any, context, settings, "PASS",
-      over.reason, answers.map(rec), new Uint8Array([1, 2]), 60, over.upstream ?? "tls://u1.example", over.ecs);
+      over.reason, answers.map(rec), over.wire ?? new Uint8Array([1, 2]), 60, over.upstream ?? "tls://u1.example", over.ecs);
     await Promise.all(waits);
     await flushAllPending(env);
   }
@@ -185,6 +185,34 @@ async function main() {
     unmarkPassLogOf({ profile_id: "p1", access_point_id: "a", record_type: "A", domain: "y.test", timestamp: 201 });
     assert.strictEqual(claimPassLog("p1", "a", "A", "y.test", "fp2", 203).duplicate, false);
     console.log("  ok: lost rows release their marks, newer marks are kept");
+  }
+
+  // 9. Upstream failure replies (SERVFAIL...) are never deduped; NXDOMAIN and NODATA are told apart.
+  {
+    reset();
+    const reply = (rcode: number) => { const b = new Uint8Array(12); b[3] = rcode; return b; };
+    const { env, batches } = makeEnv();
+    for (let i = 0; i < 3; i++) await resolve(env, batches, [], { wire: reply(2) });          // SERVFAIL x3
+    assert.strictEqual(logRows(batches).length, 3, "every SERVFAIL reply is logged");
+    assert.strictEqual(passLogMarks.size, 0, "no mark for failure replies");
+    reset();
+    const { env: env2, batches: b2 } = makeEnv();
+    await resolve(env2, b2, [], { wire: reply(0) });                                            // NODATA
+    await resolve(env2, b2, [], { wire: reply(0) });                                            // again: deduped
+    assert.strictEqual(logRows(b2).length, 1);
+    await resolve(env2, b2, [], { wire: reply(3) });                                            // NXDOMAIN: a change
+    assert.strictEqual(logRows(b2).length, 2);
+    console.log("  ok: failure replies always logged, NXDOMAIN differs from NODATA");
+  }
+
+  // 10. A mark stays small whatever the answer holds.
+  {
+    const big = ["x".repeat(4000), "y".repeat(4000)];
+    const fp = buildLogFingerprint({ action: "PASS", reason: null, upstream: "u", ecs: null, answers: big });
+    assert.ok(fp.length < 30, `fingerprint is compact (${fp.length})`);
+    assert.strictEqual(fp, buildLogFingerprint({ action: "PASS", reason: null, upstream: "u", ecs: null, answers: [big[1], big[0]] }));
+    assert.notStrictEqual(fp, buildLogFingerprint({ action: "PASS", reason: null, upstream: "u", ecs: null, answers: [big[0], "y".repeat(3999) + "z"] }));
+    console.log("  ok: fingerprint is a short hash");
   }
 
   console.log(">>> [PASS] log dedupe");

@@ -94,7 +94,7 @@ export function recordSuccessAndCache(
         const rawAnswerStr = parsedAnswers.map((a) => a.data).join(", ");
         // Same result as the row logged last for this device/domain/type: no new row (counted like a cache hit below).
         // Claimed here, before any await, so two identical resolutions arriving together are not both logged.
-        claim = isLogDedupeEnabled(context.env)
+        claim = isLogDedupeEnabled(context.env) && !isFailureReply(answer)
           ? claimPassLog(
               context.profileId,
               context.accessPointId,
@@ -102,6 +102,7 @@ export function recordSuccessAndCache(
               query.name,
               buildLogFingerprint({
                 action,
+                rcode: answer.length >= 4 ? answer[3] & 0x0f : 0,
                 reason: effectiveReason,
                 upstream: rawUpstreamUrl,
                 ecs,
