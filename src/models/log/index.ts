@@ -93,7 +93,7 @@ export class LogModel {
     const result = await this.retention.cleanupGlobal(maxRetentionDays, batchLimit, dailyBudget, capOptions, roleOptions);
     // A block mark is dropped only when the row it stands for is gone: marks logged before the
     // deletion cutoff of that profile. Newer marks still have their row, so they must not be re-logged.
-    for (const [profileId, before] of Object.entries(result.clearBefore)) clearBlockLogMarksFor([profileId], before);
+    clearBlockLogMarksFor(result.clearBefore);
     return result;
   }
 

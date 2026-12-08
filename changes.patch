@@ -1,0 +1,883 @@
+diff --git a/.env.serverfull b/.env.serverfull
+index 224f9f3..6b62944 100644
+--- a/.env.serverfull
++++ b/.env.serverfull
+@@ -412,11 +412,11 @@ SERVERFULL_HTTPS_PORT=443
+ # Set false to log every upstream resolution as before. Restart to apply.
+ # LOG_DEDUPE=true
+ 
+-# Maximum number of LOG_DEDUPE marks kept in RAM (default: 50000). One mark per device + domain + record type.
++# Maximum number of LOG_DEDUPE marks kept in RAM (default: 500000). One mark per device + domain + record type.
+ # When full, the oldest marks are dropped: that domain is logged once more on its next resolution.
+-# Số dấu của LOG_DEDUPE tối đa lưu trong RAM (mặc định: 50000). Mỗi dấu ứng với một cặp thiết bị + tên miền + loại bản ghi.
++# Số dấu của LOG_DEDUPE tối đa lưu trong RAM (mặc định: 500000). Mỗi dấu ứng với một cặp thiết bị + tên miền + loại bản ghi.
+ # Khi đầy, dấu cũ nhất bị bỏ: tên miền đó sẽ được ghi thêm một dòng ở lần hỏi tiếp theo.
+-# LOG_DEDUPE_MARK_LIMIT=50000
++# LOG_DEDUPE_MARK_LIMIT=500000
+ 
+ # How long (seconds) a REDIRECT answer built only from the rule (fixed IP, TXT or CNAME) stays cached in RAM (default: 31536000 = 1 year, i.e. until cleared).
+ # Safe because any rule/setting change clears the profile's cache. Cache hits are counted, not logged. Records sent to clients keep their own 60s TTL.
+diff --git a/src/models/log/index.ts b/src/models/log/index.ts
+index 3191599..22805f0 100644
+--- a/src/models/log/index.ts
++++ b/src/models/log/index.ts
+@@ -93,7 +93,7 @@ export class LogModel {
+     const result = await this.retention.cleanupGlobal(maxRetentionDays, batchLimit, dailyBudget, capOptions, roleOptions);
+     // A block mark is dropped only when the row it stands for is gone: marks logged before the
+     // deletion cutoff of that profile. Newer marks still have their row, so they must not be re-logged.
+-    for (const [profileId, before] of Object.entries(result.clearBefore)) clearBlockLogMarksFor([profileId], before);
++    clearBlockLogMarksFor(result.clearBefore);
+     return result;
+   }
+ 
+diff --git a/src/pipeline/cache.ts b/src/pipeline/cache.ts
+index f90ce56..5831483 100644
+--- a/src/pipeline/cache.ts
++++ b/src/pipeline/cache.ts
+@@ -1,6 +1,7 @@
+ import { Env, ProfileSettings, Rule } from "../types";
+ import { cacheUtils } from "../utils/cache";
+ import { isServerfullEnv } from "../utils/serverfullEnv";
++import { SlabMarkTable } from "./markTable";
+ 
+ export interface ConfigCacheEntry {
+   settings: ProfileSettings;
+@@ -149,47 +150,39 @@ export const dnsCache = new SizeCappedMap<string, any>(
+ );
+ 
+ // Block "already logged" marks (BLOCK_LOG_MARK_LIMIT): profile:domain -> unix time (s) the log row was written.
++// Stored in a slab-allocated TypedArray table (~17 B/slot, Clock eviction) instead of JS strings/objects.
+ // A blocked domain is logged once per profile; later blocked queries only bump the rollup counters.
+ // No TTL: a mark is dropped when its row is deleted (clearBlockLogMarksFor with the cutoff time) or
+ // when the profile config changes (clearDnsCacheFor).
+-export const blockLogMarks = new SizeCappedMap<string, number>(
+-  getEnvNumber("BLOCK_LOG_MARK_LIMIT", 50000)
+-);
+-
+-function blockLogMarkKey(profileId: string, domain: string): string {
+-  return `${profileId}:${domain.toLowerCase()}`;
+-}
++export const blockLogMarks = new SlabMarkTable({
++  maxEntries: getEnvNumber("BLOCK_LOG_MARK_LIMIT", 50000),
++  withFingerprint: false
++});
+ 
+ export function isBlockLogged(profileId: string, domain: string): boolean {
+-  return blockLogMarks.get(blockLogMarkKey(profileId, domain)) !== undefined;
++  return blockLogMarks.has(profileId, domain);
+ }
+ 
+ export function markBlockLogged(profileId: string, domain: string): void {
+-  blockLogMarks.set(blockLogMarkKey(profileId, domain), Math.floor(Date.now() / 1000));
++  blockLogMarks.setMark(profileId, domain, Math.floor(Date.now() / 1000));
+ }
+ 
+ /** Drops one mark (the log it stood for never reached the queue or was lost before it was written). */
+ export function unmarkBlockLogged(profileId: string, domain: string): void {
+-  blockLogMarks.delete(blockLogMarkKey(profileId, domain));
++  blockLogMarks.delete(profileId, domain);
+ }
+ 
+-// PASS "already logged" marks (LOG_DEDUPE_MARK_LIMIT): profile:device:type:domain -> fingerprint of the logged result
+-// and the unix time (s) of its log row. A resolution whose fingerprint equals the one of the last logged row is not
+-// written again (it is only counted in the rollups, like a cache hit). Marks live exactly as long as their row:
+-// they are dropped when retention or the row cap delete that row (clearBlockLogMarksFor with the cutoff time) or when
+-// the profile config changes (clearDnsCacheFor), so a domain that is still in use is logged again after its row is gone.
++// PASS "already logged" marks (LOG_DEDUPE_MARK_LIMIT): profile:device:type:domain -> 64-bit fingerprint + unix time (s).
++// Stored in a slab-allocated TypedArray table (~25 B/slot, Clock eviction) so 50k marks take ~1.5 MB with zero GC.
+ export interface PassLogMark {
+   fp: string;
+   ts: number;
+ }
+ 
+-export const passLogMarks = new SizeCappedMap<string, PassLogMark>(
+-  getEnvNumber("LOG_DEDUPE_MARK_LIMIT", 50000)
+-);
+-
+-function passLogMarkKey(profileId: string, accessPointId: string | undefined, recordType: string, domain: string): string {
+-  return `${profileId}:${accessPointId || ""}:${recordType}:${domain.toLowerCase()}`;
+-}
++export const passLogMarks = new SlabMarkTable({
++  maxEntries: getEnvNumber("LOG_DEDUPE_MARK_LIMIT", 500000),
++  withFingerprint: true
++});
+ 
+ /**
+  * Compares `fp` with the mark of the last logged row of this profile/device/type/domain.
+@@ -205,24 +198,12 @@ export function claimPassLog(
+   fp: string,
+   ts: number
+ ): { duplicate: boolean; release: () => void } {
+-  const key = passLogMarkKey(profileId, accessPointId, recordType, domain);
+-  const existing = passLogMarks.get(key);
+-  if (existing && existing.fp === fp) return { duplicate: true, release: () => {} };
+-  passLogMarks.set(key, { fp, ts });
+-  return {
+-    duplicate: false,
+-    release: () => {
+-      const current = passLogMarks.peek(key);
+-      if (current && current.ts === ts && current.fp === fp) passLogMarks.delete(key);
+-    }
+-  };
++  return passLogMarks.claimPass(profileId, accessPointId, recordType, domain, fp, ts);
+ }
+ 
+ /** Drops the PASS mark of a log row that was lost before it was written (queue full, write breaker). */
+ export function unmarkPassLogOf(log: { profile_id: string; access_point_id?: string | null; record_type: string; domain: string; timestamp: number }): void {
+-  const key = passLogMarkKey(log.profile_id, log.access_point_id || undefined, log.record_type, log.domain);
+-  const current = passLogMarks.peek(key);
+-  if (current && current.ts === log.timestamp) passLogMarks.delete(key);
++  passLogMarks.delete(log.profile_id, log.domain, log.access_point_id || undefined, log.record_type, log.timestamp);
+ }
+ 
+ /** Drops every block mark (used after global retention deleted log rows). */
+@@ -321,22 +302,12 @@ export function clearDnsCacheFor(profileIds: Set<string> | string[]): void {
+  * Drops the block "already logged" marks of the given profiles. With `before` (unix seconds) only marks
+  * logged before that time are dropped (their rows were deleted); without it all marks of the profiles go.
+  */
+-export function clearBlockLogMarksFor(profileIds: Set<string> | string[], before?: number): void {
+-  const pSet = profileIds instanceof Set ? profileIds : new Set(profileIds);
+-  if (pSet.size === 0) return;
+-  for (const key of blockLogMarks.keys()) {
+-    const colonIdx = key.indexOf(':');
+-    if (colonIdx > 0 && pSet.has(key.slice(0, colonIdx))) {
+-      if (before === undefined || (blockLogMarks.peek(key) ?? 0) < before) blockLogMarks.delete(key);
+-    }
+-  }
+-  // PASS marks follow the same rule: they go together with the rows they stand for.
+-  for (const key of passLogMarks.keys()) {
+-    const colonIdx = key.indexOf(':');
+-    if (colonIdx > 0 && pSet.has(key.slice(0, colonIdx))) {
+-      if (before === undefined || (passLogMarks.peek(key)?.ts ?? 0) < before) passLogMarks.delete(key);
+-    }
+-  }
++export function clearBlockLogMarksFor(
++  profileIdsOrCutoffs: Set<string> | string[] | Record<string, number>,
++  before?: number
++): void {
++  blockLogMarks.clearFor(profileIdsOrCutoffs, before);
++  passLogMarks.clearFor(profileIdsOrCutoffs, before);
+ }
+ 
+ let lastPipelineCacheEnv: Env | undefined;
+diff --git a/src/pipeline/markTable.ts b/src/pipeline/markTable.ts
+new file mode 100644
+index 0000000..54ca1f8
+--- /dev/null
++++ b/src/pipeline/markTable.ts
+@@ -0,0 +1,541 @@
++/**
++ * @file markTable.ts
++ * @description Compact, zero-GC slab-allocated TypedArray hash table with Clock eviction
++ * for `blockLogMarks` (17 B/slot) and `passLogMarks` (25 B/slot).
++ *
++ * Memory grows lazily in 1024-slot slabs (~17 KB or ~25 KB per slab) as traffic touches
++ * distinct entries, instead of allocating JS strings and objects per mark.
++ */
++
++const SLAB_SHIFT = 10;
++const SLAB_SIZE = 1 << SLAB_SHIFT; // 1024 slots per slab
++const SLAB_MASK = SLAB_SIZE - 1;
++
++const BUCKET_EMPTY = -1;
++const FREE_NONE = 0xffffffff;
++
++const STATE_EMPTY = 0;
++const STATE_OCCUPIED = 1;
++const STATE_REFERENCED = 2;
++
++const MIN_BUCKETS = 2048;
++const MAX_CLOCK_SCAN = 64;
++
++interface MarkSlab {
++  keyLo: Uint32Array;
++  keyHi: Uint32Array;
++  ts: Uint32Array;
++  profileId: Uint32Array;
++  state: Uint8Array;
++  fpLo: Uint32Array | null;
++  fpHi: Uint32Array | null;
++}
++
++export interface SlabMarkTableOptions {
++  maxEntries: number;
++  withFingerprint: boolean;
++}
++
++/**
++ * Reusable 64-bit hash output buffer to avoid tuple allocation on the hot path.
++ * Safe because JS execution is single-threaded and callers read immediately.
++ */
++let outLo = 0;
++let outHi = 0;
++
++function mixString(h1: number, h2: number, s: string, lowercase: boolean): [number, number] {
++  for (let i = 0; i < s.length; i++) {
++    let c = s.charCodeAt(i);
++    if (lowercase && c >= 65 && c <= 90) c += 32;
++    h1 = Math.imul(h1 ^ c, 2654435761);
++    h2 = Math.imul(h2 ^ c, 1597334677);
++  }
++  return [h1, h2];
++}
++
++function finalizeHash64(h1: number, h2: number): void {
++  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
++  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
++  outLo = h1 >>> 0;
++  outHi = h2 >>> 0;
++}
++
++/** Computes a 64-bit hash into `(outLo, outHi)` without allocating strings. */
++function hashKeyParts(profileId: string, domain: string, accessPointId?: string, recordType?: string): void {
++  let h1 = 0xdeadbeef;
++  let h2 = 0x41c6ce57;
++
++  [h1, h2] = mixString(h1, h2, profileId, false);
++  h1 = Math.imul(h1 ^ 1, 2654435761);
++  h2 = Math.imul(h2 ^ 1, 1597334677);
++
++  if (accessPointId) {
++    [h1, h2] = mixString(h1, h2, accessPointId, false);
++  }
++  h1 = Math.imul(h1 ^ 1, 2654435761);
++  h2 = Math.imul(h2 ^ 1, 1597334677);
++
++  if (recordType) {
++    [h1, h2] = mixString(h1, h2, recordType, false);
++  }
++  h1 = Math.imul(h1 ^ 1, 2654435761);
++  h2 = Math.imul(h2 ^ 1, 1597334677);
++
++  [h1, h2] = mixString(h1, h2, domain, true);
++  finalizeHash64(h1, h2);
++}
++
++function hashFingerprint64(fp: string): [number, number] {
++  let h1 = 0xdeadbeef;
++  let h2 = 0x41c6ce57;
++  [h1, h2] = mixString(h1, h2, fp, false);
++  finalizeHash64(h1, h2);
++  return [outLo, outHi];
++}
++
++function nextPow2(n: number): number {
++  let p = MIN_BUCKETS;
++  while (p < n) p <<= 1;
++  return p;
++}
++
++export class SlabMarkTable {
++  private maxEntries: number;
++  private readonly withFingerprint: boolean;
++
++  private slabs: MarkSlab[] = [];
++  private buckets: Int32Array | null = null;
++  private bucketMask = 0;
++
++  private allocatedSlots = 0;
++  private activeCount = 0;
++  private freeHead = -1;
++  private clockHand = 0;
++
++  private profileToId = new Map<string, number>();
++  private nextProfileId = 1;
++
++  constructor(opts: SlabMarkTableOptions) {
++    this.maxEntries = Math.max(1, Math.floor(opts.maxEntries));
++    this.withFingerprint = opts.withFingerprint;
++  }
++
++  get size(): number {
++    return this.activeCount;
++  }
++
++  getMaxEntries(): number {
++    return this.maxEntries;
++  }
++
++  setMaxEntries(entries: number): void {
++    const next = Math.floor(entries);
++    if (!Number.isFinite(next) || next <= 0 || next === this.maxEntries) return;
++    if (next < this.maxEntries && this.activeCount > 0) {
++      // Rebuild into a fresh table preserving newest/referenced entries up to `next`.
++      const saved: Array<{ kLo: number; kHi: number; ts: number; pid: number; fpLo: number; fpHi: number }> = [];
++      for (let s = 0; s < this.allocatedSlots; s++) {
++        const slab = this.slabs[s >>> SLAB_SHIFT];
++        const off = s & SLAB_MASK;
++        if ((slab.state[off] & STATE_OCCUPIED) === 0) continue;
++        saved.push({
++          kLo: slab.keyLo[off],
++          kHi: slab.keyHi[off],
++          ts: slab.ts[off],
++          pid: slab.profileId[off],
++          fpLo: slab.fpLo ? slab.fpLo[off] : 0,
++          fpHi: slab.fpHi ? slab.fpHi[off] : 0
++        });
++      }
++      const start = Math.max(0, saved.length - next);
++      const oldProfiles = new Map(this.profileToId);
++      const oldNextPid = this.nextProfileId;
++      this.clear();
++      this.profileToId = oldProfiles;
++      this.nextProfileId = oldNextPid;
++      this.maxEntries = next;
++      for (let i = start; i < saved.length; i++) {
++        const item = saved[i];
++        this.insertRaw(item.kLo, item.kHi, item.ts, item.pid, item.fpLo, item.fpHi);
++      }
++      return;
++    }
++    if (this.allocatedSlots > next) this.clear();
++    this.maxEntries = next;
++  }
++
++  clear(): void {
++    this.slabs = [];
++    this.buckets = null;
++    this.bucketMask = 0;
++    this.allocatedSlots = 0;
++    this.activeCount = 0;
++    this.freeHead = -1;
++    this.clockHand = 0;
++    this.profileToId.clear();
++    this.nextProfileId = 1;
++  }
++
++  /** Iterates live `{ ts }` values (used by tests). */
++  *values(): IterableIterator<{ ts: number }> {
++    for (let s = 0; s < this.allocatedSlots; s++) {
++      const slab = this.slabs[s >>> SLAB_SHIFT];
++      const off = s & SLAB_MASK;
++      if ((slab.state[off] & STATE_OCCUPIED) !== 0) {
++        yield { ts: slab.ts[off] };
++      }
++    }
++  }
++
++  has(profileId: string, domain: string, accessPointId?: string, recordType?: string): boolean {
++    if (this.activeCount === 0 || !this.buckets) return false;
++    hashKeyParts(profileId, domain, accessPointId, recordType);
++    const slot = this.findSlot(outLo, outHi);
++    if (slot < 0) return false;
++    const slab = this.slabs[slot >>> SLAB_SHIFT];
++    slab.state[slot & SLAB_MASK] |= STATE_REFERENCED;
++    return true;
++  }
++
++  /** Sets a mark by composite `"profileId:domain"` key (compatibility helper for tests). */
++  set(compositeKey: string, ts: number): this {
++    const colon = compositeKey.indexOf(':');
++    const profileId = colon >= 0 ? compositeKey.slice(0, colon) : '';
++    const domain = colon >= 0 ? compositeKey.slice(colon + 1) : compositeKey;
++    this.setMark(profileId, domain, ts);
++    return this;
++  }
++
++  setMark(profileId: string, domain: string, ts: number, accessPointId?: string, recordType?: string, fp?: string): void {
++    hashKeyParts(profileId, domain, accessPointId, recordType);
++    const kLo = outLo;
++    const kHi = outHi;
++    const pid = this.internProfile(profileId);
++    let fpLo = 0;
++    let fpHi = 0;
++    if (this.withFingerprint && fp !== undefined) {
++      [fpLo, fpHi] = hashFingerprint64(fp);
++    }
++    this.insertRaw(kLo, kHi, ts >>> 0, pid, fpLo, fpHi);
++  }
++
++  /**
++   * Atomically checks and claims a PASS mark.
++   * Returns `{ duplicate: true }` if `fp` matches the current mark; otherwise writes the new mark.
++   */
++  claimPass(
++    profileId: string,
++    accessPointId: string | undefined,
++    recordType: string,
++    domain: string,
++    fp: string,
++    ts: number
++  ): { duplicate: boolean; release: () => void } {
++    hashKeyParts(profileId, domain, accessPointId, recordType);
++    const kLo = outLo;
++    const kHi = outHi;
++    const [fpLo, fpHi] = hashFingerprint64(fp);
++
++    if (this.activeCount > 0 && this.buckets) {
++      const existing = this.findSlot(kLo, kHi);
++      if (existing >= 0) {
++        const slab = this.slabs[existing >>> SLAB_SHIFT];
++        const off = existing & SLAB_MASK;
++        slab.state[off] |= STATE_REFERENCED;
++        if (slab.fpLo![off] === fpLo && slab.fpHi![off] === fpHi) {
++          return { duplicate: true, release: () => {} };
++        }
++      }
++    }
++
++    const pid = this.internProfile(profileId);
++    const tsU32 = ts >>> 0;
++    this.insertRaw(kLo, kHi, tsU32, pid, fpLo, fpHi);
++
++    return {
++      duplicate: false,
++      release: () => {
++        if (this.activeCount === 0 || !this.buckets) return;
++        const bIdx = this.findBucketIndex(kLo, kHi);
++        if (bIdx < 0) return;
++        const s = this.buckets[bIdx];
++        const slab = this.slabs[s >>> SLAB_SHIFT];
++        const off = s & SLAB_MASK;
++        if (slab.ts[off] === tsU32 && slab.fpLo![off] === fpLo && slab.fpHi![off] === fpHi) {
++          this.deleteSlotAtBucket(s, bIdx);
++        }
++      }
++    };
++  }
++
++  delete(profileId: string, domain: string, accessPointId?: string, recordType?: string, expectedTs?: number): boolean {
++    if (this.activeCount === 0 || !this.buckets) return false;
++    hashKeyParts(profileId, domain, accessPointId, recordType);
++    const bIdx = this.findBucketIndex(outLo, outHi);
++    if (bIdx < 0) return false;
++    const s = this.buckets[bIdx];
++    if (expectedTs !== undefined) {
++      const slab = this.slabs[s >>> SLAB_SHIFT];
++      if (slab.ts[s & SLAB_MASK] !== (expectedTs >>> 0)) return false;
++    }
++    this.deleteSlotAtBucket(s, bIdx);
++    return true;
++  }
++
++  clearFor(profileIdsOrCutoffs: Set<string> | string[] | Record<string, number>, before?: number): void {
++    if (this.activeCount === 0 || !this.buckets) return;
++    // Value in `cutoffs`: -1 means drop all marks of that profile; >= 0 means drop marks with ts < cutoff.
++    const cutoffs = new Map<number, number>();
++    if (Array.isArray(profileIdsOrCutoffs) || profileIdsOrCutoffs instanceof Set) {
++      const cutoff = before !== undefined ? before >>> 0 : -1;
++      for (const p of profileIdsOrCutoffs) {
++        const id = this.profileToId.get(p);
++        if (id !== undefined) cutoffs.set(id, cutoff);
++      }
++    } else {
++      for (const [p, rawCutoff] of Object.entries(profileIdsOrCutoffs)) {
++        const id = this.profileToId.get(p);
++        if (id !== undefined) cutoffs.set(id, rawCutoff >>> 0);
++      }
++    }
++    if (cutoffs.size === 0) return;
++
++    for (let s = 0; s < this.allocatedSlots; s++) {
++      const slab = this.slabs[s >>> SLAB_SHIFT];
++      const off = s & SLAB_MASK;
++      if ((slab.state[off] & STATE_OCCUPIED) === 0) continue;
++      const cutoff = cutoffs.get(slab.profileId[off]);
++      if (cutoff === undefined) continue;
++      if (cutoff !== -1 && slab.ts[off] >= cutoff) continue;
++
++      const bIdx = this.findBucketIndex(slab.keyLo[off], slab.keyHi[off]);
++      if (bIdx >= 0) {
++        this.deleteSlotAtBucket(s, bIdx);
++      }
++    }
++  }
++
++  private internProfile(profileId: string): number {
++    let id = this.profileToId.get(profileId);
++    if (id === undefined) {
++      id = this.nextProfileId++;
++      this.profileToId.set(profileId, id);
++    }
++    return id;
++  }
++
++  private ensureBucketsForInsert(): void {
++    if (!this.buckets) {
++      const initial = Math.min(nextPow2(Math.ceil(this.maxEntries / 0.7)), MIN_BUCKETS);
++      const cap = Math.max(MIN_BUCKETS, initial);
++      this.buckets = new Int32Array(cap);
++      this.buckets.fill(BUCKET_EMPTY);
++      this.bucketMask = cap - 1;
++      return;
++    }
++
++    if ((this.activeCount + 1) * 4 >= this.buckets.length * 3) {
++      const maxBuckets = nextPow2(Math.ceil(this.maxEntries / 0.7));
++      if (this.buckets.length < maxBuckets) {
++        this.rehash(Math.min(maxBuckets, this.buckets.length * 2));
++      }
++    }
++  }
++
++  private rehash(newCap: number): void {
++    const next = new Int32Array(newCap);
++    next.fill(BUCKET_EMPTY);
++    const mask = newCap - 1;
++
++    for (let s = 0; s < this.allocatedSlots; s++) {
++      const slab = this.slabs[s >>> SLAB_SHIFT];
++      const off = s & SLAB_MASK;
++      if ((slab.state[off] & STATE_OCCUPIED) === 0) continue;
++      let idx = slab.keyLo[off] & mask;
++      while (next[idx] !== BUCKET_EMPTY) {
++        idx = (idx + 1) & mask;
++      }
++      next[idx] = s;
++    }
++
++    this.buckets = next;
++    this.bucketMask = mask;
++  }
++
++  private findBucketIndex(kLo: number, kHi: number): number {
++    const buckets = this.buckets!;
++    const mask = this.bucketMask;
++    let idx = kLo & mask;
++    while (true) {
++      const entry = buckets[idx];
++      if (entry === BUCKET_EMPTY) return -1;
++      const slab = this.slabs[entry >>> SLAB_SHIFT];
++      const off = entry & SLAB_MASK;
++      if (slab.keyLo[off] === kLo && slab.keyHi[off] === kHi) {
++        return idx;
++      }
++      idx = (idx + 1) & mask;
++    }
++  }
++
++  private findSlot(kLo: number, kHi: number): number {
++    const bIdx = this.findBucketIndex(kLo, kHi);
++    return bIdx >= 0 ? this.buckets![bIdx] : -1;
++  }
++
++  /** Backward-shift deletion in linear probing: keeps zero tombstones. */
++  private removeBucket(bIdx: number): void {
++    const buckets = this.buckets!;
++    const mask = this.bucketMask;
++    let hole = bIdx;
++    let next = (hole + 1) & mask;
++    while (buckets[next] !== BUCKET_EMPTY) {
++      const slot = buckets[next];
++      const slab = this.slabs[slot >>> SLAB_SHIFT];
++      const home = slab.keyLo[slot & SLAB_MASK] & mask;
++      if (((hole - home) & mask) < ((next - home) & mask)) {
++        buckets[hole] = slot;
++        hole = next;
++      }
++      next = (next + 1) & mask;
++    }
++    buckets[hole] = BUCKET_EMPTY;
++  }
++
++  private deleteSlotAtBucket(s: number, bIdx: number): void {
++    const slab = this.slabs[s >>> SLAB_SHIFT];
++    const off = s & SLAB_MASK;
++    slab.state[off] = STATE_EMPTY;
++    slab.keyLo[off] = this.freeHead === -1 ? FREE_NONE : this.freeHead >>> 0;
++    this.freeHead = s;
++
++    this.removeBucket(bIdx);
++    this.activeCount--;
++  }
++
++  private allocSlab(): MarkSlab {
++    return {
++      keyLo: new Uint32Array(SLAB_SIZE),
++      keyHi: new Uint32Array(SLAB_SIZE),
++      ts: new Uint32Array(SLAB_SIZE),
++      profileId: new Uint32Array(SLAB_SIZE),
++      state: new Uint8Array(SLAB_SIZE),
++      fpLo: this.withFingerprint ? new Uint32Array(SLAB_SIZE) : null,
++      fpHi: this.withFingerprint ? new Uint32Array(SLAB_SIZE) : null
++    };
++  }
++
++  private allocSlot(): { slot: number; evicted: boolean } {
++    if (this.freeHead !== -1) {
++      const s = this.freeHead;
++      const next = this.slabs[s >>> SLAB_SHIFT].keyLo[s & SLAB_MASK];
++      this.freeHead = next === FREE_NONE ? -1 : next;
++      return { slot: s, evicted: false };
++    }
++
++    if (this.allocatedSlots < this.maxEntries) {
++      const s = this.allocatedSlots++;
++      const slabIdx = s >>> SLAB_SHIFT;
++      if (slabIdx >= this.slabs.length) {
++        this.slabs.push(this.allocSlab());
++      }
++      return { slot: s, evicted: false };
++    }
++
++    // Table is full: bounded Clock eviction (O(1) capped at MAX_CLOCK_SCAN steps).
++    const total = this.allocatedSlots;
++    const scanLimit = Math.min(total, MAX_CLOCK_SCAN);
++    let fallback = -1;
++    for (let i = 0; i < scanLimit; i++) {
++      const s = this.clockHand;
++      this.clockHand = s + 1 >= total ? 0 : s + 1;
++      const slab = this.slabs[s >>> SLAB_SHIFT];
++      const off = s & SLAB_MASK;
++      const st = slab.state[off];
++      if ((st & STATE_OCCUPIED) === 0) continue;
++      if ((st & STATE_REFERENCED) === 0) {
++        this.evictSlot(s, slab, off);
++        return { slot: s, evicted: true };
++      }
++      slab.state[off] = STATE_OCCUPIED;
++      if (fallback < 0) fallback = s;
++    }
++
++    // All scanned entries were hot: force-evict the next occupied slot so eviction stays O(1).
++    for (let i = 0; i < total; i++) {
++      const s = this.clockHand;
++      this.clockHand = s + 1 >= total ? 0 : s + 1;
++      const slab = this.slabs[s >>> SLAB_SHIFT];
++      const off = s & SLAB_MASK;
++      if ((slab.state[off] & STATE_OCCUPIED) !== 0) {
++        this.evictSlot(s, slab, off);
++        return { slot: s, evicted: true };
++      }
++    }
++
++    if (fallback >= 0) {
++      const slab = this.slabs[fallback >>> SLAB_SHIFT];
++      this.evictSlot(fallback, slab, fallback & SLAB_MASK);
++      return { slot: fallback, evicted: true };
++    }
++
++    throw new Error('SlabMarkTable eviction failed');
++  }
++
++  private evictSlot(s: number, slab: MarkSlab, off: number): void {
++    const bIdx = this.findBucketIndex(slab.keyLo[off], slab.keyHi[off]);
++    if (bIdx >= 0) {
++      this.removeBucket(bIdx);
++    }
++    slab.state[off] = STATE_EMPTY;
++    this.activeCount--;
++  }
++
++  private insertRaw(kLo: number, kHi: number, ts: number, pid: number, fpLo: number, fpHi: number): void {
++    this.ensureBucketsForInsert();
++    const buckets = this.buckets!;
++    const mask = this.bucketMask;
++
++    let idx = kLo & mask;
++    while (true) {
++      const entry = buckets[idx];
++      if (entry === BUCKET_EMPTY) break;
++      const slab = this.slabs[entry >>> SLAB_SHIFT];
++      const off = entry & SLAB_MASK;
++      if (slab.keyLo[off] === kLo && slab.keyHi[off] === kHi) {
++        slab.ts[off] = ts;
++        slab.profileId[off] = pid;
++        slab.state[off] = STATE_OCCUPIED | STATE_REFERENCED;
++        if (this.withFingerprint) {
++          slab.fpLo![off] = fpLo;
++          slab.fpHi![off] = fpHi;
++        }
++        return;
++      }
++      idx = (idx + 1) & mask;
++    }
++
++    const { slot: s, evicted } = this.allocSlot();
++    const slab = this.slabs[s >>> SLAB_SHIFT];
++    const off = s & SLAB_MASK;
++    slab.keyLo[off] = kLo;
++    slab.keyHi[off] = kHi;
++    slab.ts[off] = ts;
++    slab.profileId[off] = pid;
++    slab.state[off] = STATE_OCCUPIED;
++    if (this.withFingerprint) {
++      slab.fpLo![off] = fpLo;
++      slab.fpHi![off] = fpHi;
++    }
++
++    // Backward-shift eviction may have shifted entries in this cluster, so re-locate the empty bucket.
++    if (evicted) {
++      idx = kLo & mask;
++      while (buckets[idx] !== BUCKET_EMPTY) {
++        idx = (idx + 1) & mask;
++      }
++    }
++    buckets[idx] = s;
++    this.activeCount++;
++  }
++}
+diff --git a/src/serverfull/config.ts b/src/serverfull/config.ts
+index 7864e3a..36aefcd 100644
+--- a/src/serverfull/config.ts
++++ b/src/serverfull/config.ts
+@@ -225,7 +225,7 @@ export function getServerfullConfig(cliArgs?: ServerfullCliArgs): { config: Serv
+     DNS_CACHE_LIMIT: Number(process.env.DNS_CACHE_LIMIT) || 50000,
+     BLOCK_LOG_MARK_LIMIT: Number(process.env.BLOCK_LOG_MARK_LIMIT) || 50000,
+     LOG_DEDUPE: process.env.LOG_DEDUPE || 'true',
+-    LOG_DEDUPE_MARK_LIMIT: Number(process.env.LOG_DEDUPE_MARK_LIMIT) || 50000,
++    LOG_DEDUPE_MARK_LIMIT: Number(process.env.LOG_DEDUPE_MARK_LIMIT) || 500000,
+     STATIC_REDIRECT_CACHE_TTL: Number(process.env.STATIC_REDIRECT_CACHE_TTL) || 31536000,
+     PROFILE_KEY_CACHE_LIMIT: Number(process.env.PROFILE_KEY_CACHE_LIMIT) || 10000,
+     MEMORY_CACHE_LIMIT: Number(process.env.MEMORY_CACHE_LIMIT) || 20000,
+diff --git a/src/serverfull/defaults.ts b/src/serverfull/defaults.ts
+index cad2ce1..630f53f 100644
+--- a/src/serverfull/defaults.ts
++++ b/src/serverfull/defaults.ts
+@@ -405,11 +405,11 @@ SERVERFULL_HTTPS_PORT=443
+ # Set false to log every upstream resolution as before. Restart to apply.
+ # LOG_DEDUPE=true
+ 
+-# Maximum number of LOG_DEDUPE marks kept in RAM (default: 50000). One mark per device + domain + record type.
++# Maximum number of LOG_DEDUPE marks kept in RAM (default: 500000). One mark per device + domain + record type.
+ # When full, the oldest marks are dropped: that domain is logged once more on its next resolution.
+-# Số dấu của LOG_DEDUPE tối đa lưu trong RAM (mặc định: 50000). Mỗi dấu ứng với một cặp thiết bị + tên miền + loại bản ghi.
++# Số dấu của LOG_DEDUPE tối đa lưu trong RAM (mặc định: 500000). Mỗi dấu ứng với một cặp thiết bị + tên miền + loại bản ghi.
+ # Khi đầy, dấu cũ nhất bị bỏ: tên miền đó sẽ được ghi thêm một dòng ở lần hỏi tiếp theo.
+-# LOG_DEDUPE_MARK_LIMIT=50000
++# LOG_DEDUPE_MARK_LIMIT=500000
+ 
+ # How long (seconds) a REDIRECT answer built only from the rule (fixed IP, TXT or CNAME) stays cached in RAM (default: 31536000 = 1 year, i.e. until cleared).
+ # Safe because any rule/setting change clears the profile's cache. Cache hits are counted, not logged. Records sent to clients keep their own 60s TTL.
+diff --git a/test/test_mark_table.ts b/test/test_mark_table.ts
+new file mode 100644
+index 0000000..4fc4059
+--- /dev/null
++++ b/test/test_mark_table.ts
+@@ -0,0 +1,136 @@
++/**
++ * @file test_mark_table.ts
++ * @description Unit & stress tests for SlabMarkTable (lazy slabs, Clock eviction, tombstone rehash, resize, profile clear).
++ */
++import assert from "node:assert";
++import { SlabMarkTable } from "../src/pipeline/markTable";
++
++// 1. Slab growth & Clock eviction keeps hot entries and evicts cold ones
++{
++  const t = new SlabMarkTable({ maxEntries: 100, withFingerprint: true });
++  for (let i = 0; i < 100; i++) {
++    const c = t.claimPass("p1", "ap1", "A", `cold${i}.example`, `fp${i}`, 1000 + i);
++    assert.strictEqual(c.duplicate, false);
++  }
++  assert.strictEqual(t.size, 100);
++
++  // Touch first 10 entries to mark them referenced (clock bit = 1)
++  for (let i = 0; i < 10; i++) {
++    const c = t.claimPass("p1", "ap1", "A", `cold${i}.example`, `fp${i}`, 2000 + i);
++    assert.strictEqual(c.duplicate, true);
++  }
++
++  // Insert 20 new entries; size stays capped at 100 and hot entries survive
++  for (let i = 0; i < 20; i++) {
++    const c = t.claimPass("p1", "ap1", "A", `new${i}.example`, `nfp${i}`, 3000 + i);
++    assert.strictEqual(c.duplicate, false);
++  }
++  assert.strictEqual(t.size, 100);
++
++  for (let i = 0; i < 10; i++) {
++    const c = t.claimPass("p1", "ap1", "A", `cold${i}.example`, `fp${i}`, 4000 + i);
++    assert.strictEqual(c.duplicate, true, `hot entry cold${i} survived Clock eviction`);
++  }
++  console.log("ok  Clock eviction preserves hot entries at cap");
++}
++
++// 2. Heavy delete/insert churn triggers tombstone rehash cleanly without losing data or leaking size
++{
++  const t = new SlabMarkTable({ maxEntries: 500, withFingerprint: false });
++  for (let round = 0; round < 10; round++) {
++    for (let i = 0; i < 400; i++) {
++      t.setMark("p1", `d${round}-${i}.example`, 100 + i);
++    }
++    for (let i = 0; i < 400; i++) {
++      assert.strictEqual(t.has("p1", `d${round}-${i}.example`), true);
++      assert.strictEqual(t.delete("p1", `d${round}-${i}.example`), true);
++    }
++    assert.strictEqual(t.size, 0);
++  }
++  console.log("ok  tombstone churn and rehash keep size accurate");
++}
++
++// 3. setMaxEntries shrinks live table cleanly and preserves profile mapping for clearFor
++{
++  const t = new SlabMarkTable({ maxEntries: 1000, withFingerprint: true });
++  for (let i = 0; i < 600; i++) {
++    t.claimPass("p1", undefined, "A", `s${i}.example`, "fp", 100 + i);
++  }
++  for (let i = 0; i < 50; i++) {
++    t.claimPass("p2", undefined, "A", `q${i}.example`, "fp", 800 + i);
++  }
++  assert.strictEqual(t.size, 650);
++  t.setMaxEntries(300);
++  assert.strictEqual(t.size, 300);
++  t.claimPass("p1", undefined, "A", "extra.example", "fp", 900);
++  assert.strictEqual(t.size, 300);
++  t.clearFor(["p2"]);
++  assert.strictEqual(t.size, 250, "clearFor removes p2 entries after live shrink");
++  t.clearFor(["p1"]);
++  assert.strictEqual(t.size, 0, "clearFor removes remaining p1 entries after live shrink");
++
++  // Shrinking an emptied table (allocatedSlots > next while activeCount === 0) must reset free list & cap
++  const tEmpty = new SlabMarkTable({ maxEntries: 1000, withFingerprint: false });
++  for (let i = 0; i < 500; i++) tEmpty.setMark("p1", `e${i}.example`, 100);
++  for (let i = 0; i < 500; i++) tEmpty.delete("p1", `e${i}.example`);
++  assert.strictEqual(tEmpty.size, 0);
++  tEmpty.setMaxEntries(100);
++  for (let i = 0; i < 600; i++) tEmpty.setMark("p1", `f${i}.example`, 200);
++  assert.strictEqual(tEmpty.size, 100, "emptied table honors new lower cap of 100");
++  console.log("ok  setMaxEntries shrinks live and emptied tables cleanly");
++}
++
++// 4. Scale test across multiple 1024-slot slabs (50,000 entries)
++{
++  const t = new SlabMarkTable({ maxEntries: 50000, withFingerprint: true });
++  for (let i = 0; i < 50000; i++) {
++    const c = t.claimPass(i % 2 === 0 ? "p1" : "p2", "ap", "A", `host${i}.example`, `fp${i % 7}`, 1000 + (i % 500));
++    assert.strictEqual(c.duplicate, false);
++  }
++  assert.strictEqual(t.size, 50000);
++  assert.strictEqual(t.claimPass("p1", "ap", "A", "HOST0.EXAMPLE", "fp0", 2000).duplicate, true);
++  t.clearFor(["p1"], 1250);
++  assert.ok(t.size < 50000 && t.size > 25000, `partial clear removed old p1 entries (${t.size} left)`);
++  t.clearFor(["p2"]);
++  assert.ok(t.size <= 25000, `full clear removed all p2 entries (${t.size} left)`);
++  console.log("ok  50,000-entry multi-slab scale + partial/full profile clear");
++}
++
++// 5. All-hot bounded Clock eviction + backward-shift cluster integrity
++{
++  const t = new SlabMarkTable({ maxEntries: 300, withFingerprint: false });
++  for (let i = 0; i < 300; i++) t.setMark("p1", `hot${i}.example`, 100);
++  for (let i = 0; i < 300; i++) assert.strictEqual(t.has("p1", `hot${i}.example`), true);
++  for (let i = 0; i < 50; i++) t.setMark("p1", `extra${i}.example`, 200);
++  assert.strictEqual(t.size, 300);
++  for (let i = 0; i < 50; i++) assert.strictEqual(t.has("p1", `extra${i}.example`), true);
++
++  const t2 = new SlabMarkTable({ maxEntries: 2500, withFingerprint: false });
++  for (let i = 0; i < 2000; i++) t2.setMark("p1", `c${i}.example`, 100);
++  for (let i = 0; i < 2000; i += 2) assert.strictEqual(t2.delete("p1", `c${i}.example`), true);
++  assert.strictEqual(t2.size, 1000);
++  for (let i = 1; i < 2000; i += 2) assert.strictEqual(t2.has("p1", `c${i}.example`), true, `odd c${i} survived backward-shift`);
++  for (let i = 0; i < 2000; i += 2) assert.strictEqual(t2.has("p1", `c${i}.example`), false);
++  console.log("ok  bounded Clock + backward-shift deletion keep clusters intact");
++}
++
++// 6. Single-pass clearFor(cutoffsMap) applies per-profile cutoffs in one scan
++{
++  const t = new SlabMarkTable({ maxEntries: 100, withFingerprint: false });
++  t.setMark("p1", "a1.example", 100);
++  t.setMark("p1", "a2.example", 200);
++  t.setMark("p2", "b1.example", 300);
++  t.setMark("p2", "b2.example", 400);
++  t.setMark("p3", "c1.example", 50);
++
++  t.clearFor({ p1: 150, p2: 350, pMissing: 999 });
++  assert.strictEqual(t.has("p1", "a1.example"), false, "p1 < 150 cleared");
++  assert.strictEqual(t.has("p1", "a2.example"), true, "p1 >= 150 kept");
++  assert.strictEqual(t.has("p2", "b1.example"), false, "p2 < 350 cleared");
++  assert.strictEqual(t.has("p2", "b2.example"), true, "p2 >= 350 kept");
++  assert.strictEqual(t.has("p3", "c1.example"), true, "unlisted profile p3 kept");
++  assert.strictEqual(t.size, 3);
++  console.log("ok  single-pass clearFor(cutoffs) applies per-profile cutoffs accurately");
++}
++
++console.log(">>> [PASS] SlabMarkTable");

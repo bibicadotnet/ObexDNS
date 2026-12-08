@@ -405,11 +405,11 @@ SERVERFULL_HTTPS_PORT=443
 # Set false to log every upstream resolution as before. Restart to apply.
 # LOG_DEDUPE=true
 
-# Maximum number of LOG_DEDUPE marks kept in RAM (default: 50000). One mark per device + domain + record type.
+# Maximum number of LOG_DEDUPE marks kept in RAM (default: 500000). One mark per device + domain + record type.
 # When full, the oldest marks are dropped: that domain is logged once more on its next resolution.
-# Số dấu của LOG_DEDUPE tối đa lưu trong RAM (mặc định: 50000). Mỗi dấu ứng với một cặp thiết bị + tên miền + loại bản ghi.
+# Số dấu của LOG_DEDUPE tối đa lưu trong RAM (mặc định: 500000). Mỗi dấu ứng với một cặp thiết bị + tên miền + loại bản ghi.
 # Khi đầy, dấu cũ nhất bị bỏ: tên miền đó sẽ được ghi thêm một dòng ở lần hỏi tiếp theo.
-# LOG_DEDUPE_MARK_LIMIT=50000
+# LOG_DEDUPE_MARK_LIMIT=500000
 
 # How long (seconds) a REDIRECT answer built only from the rule (fixed IP, TXT or CNAME) stays cached in RAM (default: 31536000 = 1 year, i.e. until cleared).
 # Safe because any rule/setting change clears the profile's cache. Cache hits are counted, not logged. Records sent to clients keep their own 60s TTL.

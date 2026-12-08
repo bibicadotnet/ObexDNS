@@ -1,6 +1,7 @@
 import { Env, ProfileSettings, Rule } from "../types";
 import { cacheUtils } from "../utils/cache";
 import { isServerfullEnv } from "../utils/serverfullEnv";
+import { SlabMarkTable } from "./markTable";
 
 export interface ConfigCacheEntry {
   settings: ProfileSettings;
@@ -149,47 +150,39 @@ export const dnsCache = new SizeCappedMap<string, any>(
 );
 
 // Block "already logged" marks (BLOCK_LOG_MARK_LIMIT): profile:domain -> unix time (s) the log row was written.
+// Stored in a slab-allocated TypedArray table (~17 B/slot, Clock eviction) instead of JS strings/objects.
 // A blocked domain is logged once per profile; later blocked queries only bump the rollup counters.
 // No TTL: a mark is dropped when its row is deleted (clearBlockLogMarksFor with the cutoff time) or
 // when the profile config changes (clearDnsCacheFor).
-export const blockLogMarks = new SizeCappedMap<string, number>(
-  getEnvNumber("BLOCK_LOG_MARK_LIMIT", 50000)
-);
-
-function blockLogMarkKey(profileId: string, domain: string): string {
-  return `${profileId}:${domain.toLowerCase()}`;
-}
+export const blockLogMarks = new SlabMarkTable({
+  maxEntries: getEnvNumber("BLOCK_LOG_MARK_LIMIT", 50000),
+  withFingerprint: false
+});
 
 export function isBlockLogged(profileId: string, domain: string): boolean {
-  return blockLogMarks.get(blockLogMarkKey(profileId, domain)) !== undefined;
+  return blockLogMarks.has(profileId, domain);
 }
 
 export function markBlockLogged(profileId: string, domain: string): void {
-  blockLogMarks.set(blockLogMarkKey(profileId, domain), Math.floor(Date.now() / 1000));
+  blockLogMarks.setMark(profileId, domain, Math.floor(Date.now() / 1000));
 }
 
 /** Drops one mark (the log it stood for never reached the queue or was lost before it was written). */
 export function unmarkBlockLogged(profileId: string, domain: string): void {
-  blockLogMarks.delete(blockLogMarkKey(profileId, domain));
+  blockLogMarks.delete(profileId, domain);
 }
 
-// PASS "already logged" marks (LOG_DEDUPE_MARK_LIMIT): profile:device:type:domain -> fingerprint of the logged result
-// and the unix time (s) of its log row. A resolution whose fingerprint equals the one of the last logged row is not
-// written again (it is only counted in the rollups, like a cache hit). Marks live exactly as long as their row:
-// they are dropped when retention or the row cap delete that row (clearBlockLogMarksFor with the cutoff time) or when
-// the profile config changes (clearDnsCacheFor), so a domain that is still in use is logged again after its row is gone.
+// PASS "already logged" marks (LOG_DEDUPE_MARK_LIMIT): profile:device:type:domain -> 64-bit fingerprint + unix time (s).
+// Stored in a slab-allocated TypedArray table (~25 B/slot, Clock eviction) so 50k marks take ~1.5 MB with zero GC.
 export interface PassLogMark {
   fp: string;
   ts: number;
 }
 
-export const passLogMarks = new SizeCappedMap<string, PassLogMark>(
-  getEnvNumber("LOG_DEDUPE_MARK_LIMIT", 50000)
-);
-
-function passLogMarkKey(profileId: string, accessPointId: string | undefined, recordType: string, domain: string): string {
-  return `${profileId}:${accessPointId || ""}:${recordType}:${domain.toLowerCase()}`;
-}
+export const passLogMarks = new SlabMarkTable({
+  maxEntries: getEnvNumber("LOG_DEDUPE_MARK_LIMIT", 500000),
+  withFingerprint: true
+});
 
 /**
  * Compares `fp` with the mark of the last logged row of this profile/device/type/domain.
@@ -205,24 +198,12 @@ export function claimPassLog(
   fp: string,
   ts: number
 ): { duplicate: boolean; release: () => void } {
-  const key = passLogMarkKey(profileId, accessPointId, recordType, domain);
-  const existing = passLogMarks.get(key);
-  if (existing && existing.fp === fp) return { duplicate: true, release: () => {} };
-  passLogMarks.set(key, { fp, ts });
-  return {
-    duplicate: false,
-    release: () => {
-      const current = passLogMarks.peek(key);
-      if (current && current.ts === ts && current.fp === fp) passLogMarks.delete(key);
-    }
-  };
+  return passLogMarks.claimPass(profileId, accessPointId, recordType, domain, fp, ts);
 }
 
 /** Drops the PASS mark of a log row that was lost before it was written (queue full, write breaker). */
 export function unmarkPassLogOf(log: { profile_id: string; access_point_id?: string | null; record_type: string; domain: string; timestamp: number }): void {
-  const key = passLogMarkKey(log.profile_id, log.access_point_id || undefined, log.record_type, log.domain);
-  const current = passLogMarks.peek(key);
-  if (current && current.ts === log.timestamp) passLogMarks.delete(key);
+  passLogMarks.delete(log.profile_id, log.domain, log.access_point_id || undefined, log.record_type, log.timestamp);
 }
 
 /** Drops every block mark (used after global retention deleted log rows). */
@@ -321,22 +302,12 @@ export function clearDnsCacheFor(profileIds: Set<string> | string[]): void {
  * Drops the block "already logged" marks of the given profiles. With `before` (unix seconds) only marks
  * logged before that time are dropped (their rows were deleted); without it all marks of the profiles go.
  */
-export function clearBlockLogMarksFor(profileIds: Set<string> | string[], before?: number): void {
-  const pSet = profileIds instanceof Set ? profileIds : new Set(profileIds);
-  if (pSet.size === 0) return;
-  for (const key of blockLogMarks.keys()) {
-    const colonIdx = key.indexOf(':');
-    if (colonIdx > 0 && pSet.has(key.slice(0, colonIdx))) {
-      if (before === undefined || (blockLogMarks.peek(key) ?? 0) < before) blockLogMarks.delete(key);
-    }
-  }
-  // PASS marks follow the same rule: they go together with the rows they stand for.
-  for (const key of passLogMarks.keys()) {
-    const colonIdx = key.indexOf(':');
-    if (colonIdx > 0 && pSet.has(key.slice(0, colonIdx))) {
-      if (before === undefined || (passLogMarks.peek(key)?.ts ?? 0) < before) passLogMarks.delete(key);
-    }
-  }
+export function clearBlockLogMarksFor(
+  profileIdsOrCutoffs: Set<string> | string[] | Record<string, number>,
+  before?: number
+): void {
+  blockLogMarks.clearFor(profileIdsOrCutoffs, before);
+  passLogMarks.clearFor(profileIdsOrCutoffs, before);
 }
 
 let lastPipelineCacheEnv: Env | undefined;
