@@ -24,6 +24,11 @@ DB_PATH="${SERVERFULL_DB_PATH:-$DATA_DIR/dns_worker.sqlite}"
 CERT_PATH="${SERVERFULL_TLS_CERT_PATH:-$SSL_DIR/fullchain.pem}"
 KEY_PATH="${SERVERFULL_TLS_KEY_PATH:-$SSL_DIR/privkey.pem}"
 
+# 0. Tune OS DNS resolver (default 5s per nameserver causes OS lookup stalls)
+if [ -w /etc/resolv.conf ] 2>/dev/null; then
+  printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:1 attempts:2\n' > /etc/resolv.conf 2>/dev/null || true
+fi
+
 # 1. Ensure persistent directories exist with appropriate permissions
 mkdir -p "$CONFIG_DIR" "$SSL_DIR" "$ACME_DIR" "$(dirname "$DB_PATH")"
 chmod 700 "$ACME_DIR"
