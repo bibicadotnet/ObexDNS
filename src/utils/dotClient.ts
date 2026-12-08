@@ -26,7 +26,6 @@
  *  5. A connection the upstream closes (FIN/RST) leaves the pool at once. A query that was waiting on it is sent once
  *     more on another connection: DNS queries are idempotent (RFC 7766 §6.2.1), also when the connection never
  *     delivered a reply.
- *  6. TLS sessions are cached per upstream and offered on reconnect (session resumption).
  *
  * Time is used only where no other signal exists: the hedge delay, the query timeout and the connect timeout.
  * No domain or client address is ever logged.
@@ -49,10 +48,10 @@ export function getDotHedgeMs(): number {
 }
 
 /**
- * One TCP + TLS handshake attempt. Kept well below the 5 s query budget: a handshake that is black-holed is dropped and
- * tried again (see mayOpen() / pump()) instead of eating the whole budget of every query that waits on it.
+ * One TCP + TLS handshake attempt. Matches DoH's HANDSHAKE_TIMEOUT_MS (5000 ms) so slower
+ * DNS lookups / TCP SYN retransmits / TLS handshakes are not killed prematurely at 2 s.
  */
-const CONNECT_TIMEOUT_MS = 2000;
+const CONNECT_TIMEOUT_MS = 5000;
 const CLOSE_AT = 0.5;
 const MAX_FRAME = 65537; // 2-byte length prefix + 65535 bytes of DNS message
 /** DNS message IDs are 16 bit: the hard limit of DoT, at most this many queries wait on one connection (RFC 1035 §4.1.1). */
@@ -350,7 +349,6 @@ class DotUpstream {
   private opening = new Set<OpeningConn>();
   private waiters: DotWaiter[] = [];
   private hedgeWaiters: DotWaiter[] = [];
-  private session: Buffer | undefined;
   private handshakeMs = getDotHedgeMs();
   private lastSlowOpenAt = 0;
   private lastOpenFailAt = 0;
@@ -394,6 +392,7 @@ class DotUpstream {
           } catch {}
 
           this.lastOpenFailAt = Date.now();
+          this.session = undefined;
           const code = errCode(err);
           this.lastOpenError = code ? `${code}: ${err.message}` : err.message;
           this.lastOpenErrorCode = code;
@@ -427,8 +426,7 @@ class DotUpstream {
         const socket = tls.connect({
           host: this.host,
           port: this.port,
-          servername: net.isIP(this.host) ? undefined : this.host,
-          session: this.session
+          servername: net.isIP(this.host) ? undefined : this.host
         });
         entry.socket = socket;
         (socket as any).unref?.();
@@ -438,7 +436,6 @@ class DotUpstream {
         }, CONNECT_TIMEOUT_MS);
         (entry.timer as any).unref?.();
 
-        socket.on('session', (sess: Buffer) => { this.session = sess; });
         socket.once('error', (err) => fail(err));
         socket.once('close', () => {
           if (!entry.settled) fail(new Error('Upstream closed before TLS handshake completed'));
