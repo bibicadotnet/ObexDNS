@@ -104,10 +104,12 @@ want_san_set() {
 # backups, so a database that was NOT restored from the bucket cannot overwrite the good one (see backup.mjs).
 HOLD_FILE="$DATA_DIR/.backup_hold"
 if [ ! -s "$DB_PATH" ]; then
-  # Written before anything else, removed only after a successful restore from S3. The first line is the hold ID.
-  printf '%s\nThe database was not restored from the S3 bucket at startup.\n' "$(date -u '+%Y%m%d%H%M%S')" > "$HOLD_FILE"
   DB_INIT_URL=$(get_env_val "DB_INIT_URL" "")
   BACKUP_BUCKET=$(get_env_val "BACKUP_S3_BUCKET" "")
+  # Written only when S3 is configured, removed after a successful restore from S3. The first line is the hold ID.
+  if [ -n "$BACKUP_BUCKET" ]; then
+    printf '%s\nThe database was not restored from the S3 bucket at startup.\n' "$(date -u '+%Y%m%d%H%M%S')" > "$HOLD_FILE"
+  fi
   TMP_DOWNLOAD="${DB_PATH}.download.$$"
   EXTRACT_DIR="${DATA_DIR}/.restore_tmp.$$"
   rm -rf "$EXTRACT_DIR" "$TMP_DOWNLOAD"
@@ -272,7 +274,7 @@ else
   echo "[DB-Restore] Existing database detected at $DB_PATH. Skipping restore."
   # The user explicitly keeps this database: let backups replace 'latest' again. The value must be the ID of the
   # current hold (shown in the backup log), so a setting left over from an earlier time never lifts a new hold.
-  if [ -f "$HOLD_FILE" ]; then
+  if [ -f "$HOLD_FILE" ] && [ -n "$(get_env_val "BACKUP_S3_BUCKET" "")" ]; then
     HOLD_ID=$(head -n 1 "$HOLD_FILE" | tr -d '\r')
     if [ -n "$HOLD_ID" ] && [ "$(get_env_val "BACKUP_ACCEPT_CURRENT_DB" "")" = "$HOLD_ID" ]; then
       rm -f "$HOLD_FILE"
