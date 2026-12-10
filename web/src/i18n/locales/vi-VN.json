@@ -738,6 +738,7 @@
     "upstreamDesc": "Chọn một máy chủ từ danh sách có sẵn, hoặc tự nhập máy chủ của bạn.",
     "domainUpstreamsTitle": "Upstream theo tên miền",
     "domainUpstreamsDesc": "Chuyển các tên miền cụ thể sang một upstream khác (split DNS). Mỗi dòng một quy tắc: [/tên miền/]upstream. Chỉ hỗ trợ DoH (https://) và DoT (tls://).",
+    "youtubeAdBlocking": "Chặn quảng cáo YouTube",
     "domainUpstreamsLines_other": "{{count}} dòng",
     "domainUpstreamsDomains_other": "{{count}} tên miền",
     "domainUpstreamsUpstreams_other": "{{count}} upstream",

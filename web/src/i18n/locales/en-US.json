@@ -738,6 +738,7 @@
     "upstreamDesc": "Pick a server from the list, or enter your own.",
     "domainUpstreamsTitle": "Domain Upstreams",
     "domainUpstreamsDesc": "Route specific domains to a different upstream (split DNS). One rule per line: [/domain/]upstream. DoH (https://) and DoT (tls://) only.",
+    "youtubeAdBlocking": "YouTube Ad Blocking",
     "domainUpstreamsLines_one": "{{count}} line",
     "domainUpstreamsLines_other": "{{count}} lines",
     "domainUpstreamsDomains_one": "{{count}} domain",

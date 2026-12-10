@@ -6,6 +6,7 @@ import {
   DialogBody,
   DialogFooter,
   Intent,
+  Switch,
   TextArea,
 } from "@blueprintjs/core";
 import { GitBranch } from "lucide-react";
@@ -37,6 +38,13 @@ const SYNTAX_EXAMPLE = [
   "[//]tls://dns.example",
   "# comment",
 ].join("\n");
+
+const YOUTUBE_AD_BLOCK_LINES = [
+  "[/youtube.com/www.youtube.com/*.googlevideo.com/]https://dns.nextdns.io/6beffc",
+  "[/*.youtube.com/]#",
+] as const;
+
+const YOUTUBE_AD_BLOCK_SET = new Set<string>(YOUTUBE_AD_BLOCK_LINES);
 
 /** "3 lines · 4 domains · 2 upstreams" with correct singular/plural. */
 function useCountsText() {
@@ -78,6 +86,14 @@ export const DomainUpstreamsSection: React.FC<DomainUpstreamsSectionProps> = ({ 
   const overLimit =
     draft.lines > limits.maxLines || draft.domains > limits.maxDomains || draft.upstreams > limits.maxUpstreams;
   const dirty = draftLines.join("\n") !== savedLines.join("\n");
+  const youtubeAdBlockEnabled = YOUTUBE_AD_BLOCK_LINES.every((rule) => draftLines.includes(rule));
+
+  const toggleYoutubeAdBlock = (enable: boolean) => {
+    const nextLines = enable
+      ? [...draftLines, ...YOUTUBE_AD_BLOCK_LINES.filter((rule) => !draftLines.includes(rule))]
+      : draftLines.filter((line) => !YOUTUBE_AD_BLOCK_SET.has(line));
+    setText(nextLines.join("\n"));
+  };
 
   const openDialog = () => {
     setText(savedLines.join("\n"));
@@ -132,6 +148,14 @@ export const DomainUpstreamsSection: React.FC<DomainUpstreamsSectionProps> = ({ 
         <DialogBody>
           <div className="flex flex-col gap-3">
             <p className="text-xs text-gray-600 m-0">{t("settings.domainUpstreamsDesc")}</p>
+
+            <Switch
+              className="m-0"
+              checked={youtubeAdBlockEnabled}
+              disabled={saving}
+              label={t("settings.youtubeAdBlocking", "YouTube Ad Blocking")}
+              onChange={(e) => toggleYoutubeAdBlock(e.currentTarget.checked)}
+            />
 
             <TextArea
               fill
