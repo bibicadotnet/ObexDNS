@@ -199,8 +199,14 @@ public class LockKiller {
 
     function Remove-Install {
         if (Test-Path \$dir) { Restore-Dns }
-        Stop-Service \$svc -Force -EA SilentlyContinue
-        \$svc | % { sc.exe stop \$_; sc.exe delete \$_ } | Out-Null
+        # Older installers registered fixed service names without the slug. Remove them too, but only when they run
+        # THIS folder's nssm.exe, so an unrelated service that happens to share the name is never touched.
+        \$legacy = @(@('dnsproxy-service', 'winws-service') | ? {
+            \$p = (Get-CimInstance Win32_Service -Filter "Name='\$_'" -EA SilentlyContinue).PathName
+            \$p -and (\$p.Trim('"') -like "\$dir\\nssm.exe*")
+        })
+        Stop-Service (\$svc + \$legacy) -Force -EA SilentlyContinue
+        (\$svc + \$legacy) | % { sc.exe stop \$_; sc.exe delete \$_ } | Out-Null
         # Only processes that run from this install folder, never another dnsproxy/winws elsewhere on the machine
         \$procs = @(Get-Process dnsproxy, winws, nssm, goodbyedpi -EA SilentlyContinue | ? { \$_.Path -like "\$dir\\*" })
         \$procs | Stop-Process -Force -EA SilentlyContinue
