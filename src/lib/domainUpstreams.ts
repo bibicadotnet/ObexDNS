@@ -5,14 +5,14 @@
  *
  * Settings store one rule per line (`ProfileSettings.domain_upstreams: string[]`):
  *
- *   [/netflix.com/]tls://1.1.1.1              netflix.com and all of its subdomains
+ *   [/netflix.com/]https://1.1.1.1/dns-query  netflix.com and all of its subdomains
  *   [/a.com/b.com/]https://dns.example/dns-query   several domains on one line
- *   [/*.example.com/]tls://dns.example        subdomains only, NOT example.com itself
+ *   [/*.example.com/]https://dns.example/dns-query  subdomains only, NOT example.com itself
  *   [/example.com/]#                          use the default upstream (carves an exception out of a broader rule)
- *   [//]tls://dns.example                     unqualified names only (no dots, e.g. "myhost")
+ *   [//]https://dns.example/dns-query      unqualified names only (no dots, e.g. "myhost")
  *   # comment                                 "#" or "!" at the start of a line
  *
- * Upstreams are limited to DoH (https://) and DoT (tls:// or dot://), exactly like the main
+ * Upstreams are limited to DoH (https://), exactly like the main
  * "Upstream Services" setting, and exactly one upstream per rule.
  *
  * Precedence: the most specific domain wins. When both `[/host.com/]` and `[/*.host.com/]`
@@ -68,8 +68,8 @@ export function getDomainUpstreamLimits(env?: DomainUpstreamLimitsEnv | null): D
   };
 }
 
-/** Same schemes a user may type for the main upstream: DoH and DoT (RFC 7858). */
-const UPSTREAM_SCHEME = /^(https|tls|dot):\/\//;
+/** Same scheme a user may type for the main upstream: DoH only. */
+const UPSTREAM_SCHEME = /^https:\/\//;
 const MAX_UPSTREAM_LENGTH = 2048;
 const DEFAULT_UPSTREAM_MARKER = "#";
 const HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?$/;
@@ -142,11 +142,11 @@ function parseUpstreamValue(raw: string): UpstreamValue {
   if (!UPSTREAM_SCHEME.test(value)) {
     return {
       ok: false,
-      message: `Invalid upstream "${value}". Only DoH (https://) and DoT (tls://) are supported.`,
+      message: `Invalid upstream "${value}". Only DoH (https://) is supported.`,
     };
   }
   try {
-    const host = new URL(value.replace(/^(tls|dot):\/\//, "https://")).hostname;
+    const host = new URL(value).hostname;
     if (!host) throw new Error("no host");
   } catch {
     return { ok: false, message: `Invalid upstream URL "${value}".` };

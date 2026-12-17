@@ -18,9 +18,9 @@ const matcherOf = (...lines: string[]) => {
   return new DomainUpstreamMatcher(parsed.entries);
 };
 
-const A = "tls://1.1.1.1";
+const A = "https://1.1.1.1/dns-query";
 const B = "https://dns.example/dns-query";
-const C = "dot://9.9.9.9";
+const C = "https://9.9.9.9/dns-query";
 
 // ── Parser ──────────────────────────────────────────────────────────────────
 function testParser() {
@@ -54,13 +54,15 @@ function testParser() {
   bad("example.com", /\[\/domain\/\]upstream/);
   bad(`[/example.com]${A}`, /closing "\/\]"/);
   bad("[/example.com/]", /Missing upstream/);
-  bad("[/example.com/]1.1.1.1", /Only DoH/); // bare IP is not DoH/DoT
+  bad("[/example.com/]1.1.1.1", /Only DoH/); // bare IP is not DoH
   bad("[/example.com/]8.8.8.8:53", /Only DoH/);
   bad("[/example.com/]http://dns.example/dns-query", /Only DoH/);
   bad("[/example.com/]tcp://1.1.1.1", /Only DoH/);
   bad("[/example.com/]sdns://AAAA", /Only DoH/);
   bad(`[/example.com/]${A} ${B}`, /Only one upstream/);
-  bad("[/example.com/]tls://", /Invalid upstream URL/);
+  bad("[/example.com/]https://", /Invalid upstream URL/);
+  bad("[/example.com/]tls://1.1.1.1", /Only DoH/);
+  bad("[/example.com/]dot://1.1.1.1", /Only DoH/);
   bad(`[/exa*mple.com/]${A}`, /Wildcard/);
   bad(`[/*.*.example.com/]${A}`, /Wildcard/);
   bad(`[/-bad.com/]${A}`, /Invalid domain/);
@@ -173,7 +175,7 @@ async function testResolverHook() {
   };
   const settings: ProfileSettings = {
     upstream: ["https://localhost/dns-query"],
-    domain_upstreams: ["[/routed.example/]tls://localhost"],
+    domain_upstreams: ["[/routed.example/]https://localhost/dns-query"],
     ecs: { enabled: false, use_client_ip: false },
     default_policy: "ALLOW",
     log_retention_days: 0,
@@ -184,7 +186,7 @@ async function testResolverHook() {
 
   const routed = await run("www.routed.example");
   assert.strictEqual(routed.action, "FAIL");
-  assert.strictEqual(routed.diagnostics?.upstream_url, "tls://localhost", "matching domain uses the rule's upstream");
+  assert.strictEqual(routed.diagnostics?.upstream_url, "https://localhost/dns-query", "matching domain uses the rule's upstream");
 
   const other = await run("other.example");
   assert.strictEqual(other.diagnostics?.upstream_url, "https://localhost/dns-query", "other domains keep the default upstream");
@@ -228,20 +230,20 @@ async function testApiValidation() {
   assert.strictEqual((r as any).error.split("\n").length, 9, "8 errors + a summary row");
   assert.match((r as any).error, /and 4 more/);
 
-  r = await v(["[/x.com/]tls://localhost"]);
+  r = await v(["[/x.com/]https://localhost/dns-query"]);
   assert.ok(!r.ok && /Private networks/.test((r as any).error), "SSRF: localhost");
-  r = await v(["[/x.com/]tls://10.0.0.1"]);
+  r = await v(["[/x.com/]https://10.0.0.1/dns-query"]);
   assert.ok(!r.ok && /Private networks/.test((r as any).error), "SSRF: private IP");
   r = await v(["[/x.com/]https://192.168.1.1/dns-query"]);
   assert.ok(!r.ok && /Private networks/.test((r as any).error), "SSRF: private DoH IP");
-  r = await v(["[/x.com/]tls://metadata.google.internal"]);
+  r = await v(["[/x.com/]https://metadata.google.internal/dns-query"]);
   assert.ok(!r.ok && /Private networks/.test((r as any).error), "SSRF: metadata host");
 
   r = await v(Array.from({ length: DOMAIN_UPSTREAM_LIMITS.maxLines + 1 }, () => ""));
   assert.ok(!r.ok && /too many lines/.test((r as any).error));
   r = await v([`[/x.com/]${"a".repeat(DOMAIN_UPSTREAM_LIMITS.maxLineLength)}`]);
   assert.ok(!r.ok && /too long/.test((r as any).error));
-  const tooManyUpstreams = Array.from({ length: DOMAIN_UPSTREAM_LIMITS.maxUpstreams + 1 }, (_, i) => `[/d${i}.com/]tls://1.1.1.${i + 1}`);
+  const tooManyUpstreams = Array.from({ length: DOMAIN_UPSTREAM_LIMITS.maxUpstreams + 1 }, (_, i) => `[/d${i}.com/]https://1.1.1.${i + 1}/dns-query`);
   r = await v(tooManyUpstreams);
   assert.ok(!r.ok && /different upstreams/.test((r as any).error));
   // Few lines (under maxLines), many domains per line: 8 x 300 = 2400 > maxDomains (200).

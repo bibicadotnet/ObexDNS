@@ -202,7 +202,7 @@ export interface UserActivityLog {
 export interface ProfileSettings {
   upstream: string[];
   /**
-   * Domain Upstreams: one rule per line in AdGuard Home syntax, e.g. `[/netflix.com/]tls://1.1.1.1`.
+   * Domain Upstreams: one rule per line in AdGuard Home syntax, e.g. `[/netflix.com/]https://1.1.1.1/dns-query`.
    * Matching domains are resolved by the rule's upstream instead of `upstream[0]`. See lib/domainUpstreams.ts.
    */
   domain_upstreams?: string[];

@@ -3,8 +3,8 @@ import React from "react";
 import type { UserInfo } from "../../types/auth";
 
 export interface ProfileSettings {
-  upstream: string[]; // DoH URLs (https://), DoT (tls://) or Classic DNS
-  /** Domain Upstreams: one AdGuard-style rule per line, e.g. `[/netflix.com/]tls://1.1.1.1`. */
+  upstream: string[]; // DoH URLs (https://)
+  /** Domain Upstreams: one AdGuard-style rule per line, e.g. `[/netflix.com/]https://1.1.1.1/dns-query`. */
   domain_upstreams?: string[];
   ecs: {
     enabled: boolean;

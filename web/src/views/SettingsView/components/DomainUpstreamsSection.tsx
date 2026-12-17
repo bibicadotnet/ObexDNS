@@ -31,11 +31,11 @@ function textToLines(text: string): string[] {
 }
 
 const SYNTAX_EXAMPLE = [
-  "[/netflix.com/]tls://1.1.1.1",
+  "[/netflix.com/]https://1.1.1.1/dns-query",
   "[/a.com/b.com/]https://dns.example/dns-query",
-  "[/*.example.com/]tls://dns.example",
+  "[/*.example.com/]https://dns.example/dns-query",
   "[/www.example.com/]#",
-  "[//]tls://dns.example",
+  "[//]https://dns.example/dns-query",
   "# comment",
 ].join("\n");
 

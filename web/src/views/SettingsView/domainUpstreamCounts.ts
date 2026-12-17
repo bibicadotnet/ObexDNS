@@ -5,7 +5,7 @@
  * Keep the two in sync when the syntax changes.
  */
 
-const UPSTREAM_SCHEME = /^(https|tls|dot):\/\//;
+const UPSTREAM_SCHEME = /^https:\/\//;
 const HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?$/;
 const MAX_UPSTREAM_LENGTH = 2048;
 
@@ -44,7 +44,7 @@ function upstreamValue(raw: string): string | null | undefined {
   if (value === "#") return null;
   if (/\s/.test(value) || value.length > MAX_UPSTREAM_LENGTH || !UPSTREAM_SCHEME.test(value)) return undefined;
   try {
-    if (!new URL(value.replace(/^(tls|dot):\/\//, "https://")).hostname) return undefined;
+    if (!new URL(value).hostname) return undefined;
   } catch {
     return undefined;
   }

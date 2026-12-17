@@ -21,9 +21,9 @@ import { isServerfullEnv } from "../../utils/serverfullEnv";
 import { envNumber } from "../../utils/envNumber";
 import { resolveDefaultLogRetentionDays } from "../../utils/logRange";
 
-/** Schemes a user may type as upstream: DoH (https://) and DoT (tls:// or dot://, RFC 7858). */
-const USER_UPSTREAM_SCHEME = /^(https|tls|dot):\/\//;
-const UPSTREAM_FORMAT_ERROR = "Invalid upstream URL format. Only DoH (https://) and DoT (tls://) are supported.";
+/** Scheme a user may type as upstream: DoH (https://) only. */
+const USER_UPSTREAM_SCHEME = /^https:\/\//;
+const UPSTREAM_FORMAT_ERROR = "Invalid upstream URL format. Only DoH (https://) is supported.";
 
 /**
  * Validates and normalizes the Domain Upstreams lines of a settings update.
@@ -457,7 +457,7 @@ export async function handleProfilesCoreRequest(
       const previousUpstreams = Array.isArray(oldSettingsParsed.upstream) ? oldSettingsParsed.upstream : [];
       const presetUrls = new Set(getPresetUpstreams(env).map((p) => p.url));
       for (const url of newSettings.upstream) {
-        // Users may enter DoH (https://) or DoT (tls://). Admin-defined PRESET_UPSTREAMS entries (any scheme)
+        // Users may enter DoH (https://) only. Admin-defined PRESET_UPSTREAMS entries (any scheme)
         // and an unchanged legacy value stay allowed so presets and unrelated settings still save.
         if (!USER_UPSTREAM_SCHEME.test(url) && !presetUrls.has(url) && !previousUpstreams.includes(url)) {
           return new Response(UPSTREAM_FORMAT_ERROR, { status: 400 });
